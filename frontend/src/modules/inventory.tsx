@@ -54,7 +54,7 @@ function ReceiveDialog({ master, onClose, onDone }: { master: any; onClose: () =
           <Field label="SKU"><select className="input" value={f.sku_id} onChange={(e) => setF({ ...f, sku_id: e.target.value, unit: '' })}><option value="">—</option>{master.skus.map((s: any) => <option key={s.id} value={s.id}>{skuLabel(s)}</option>)}</select></Field>
           <Field label="仓库"><select className="input" value={f.warehouse_id} onChange={(e) => setF({ ...f, warehouse_id: e.target.value })}>{master.warehouses.filter((w: any) => w.tracked && w.active).map((w: any) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></Field>
           <Field label="货从哪来"><select className="input" value={f.source_kind} onChange={(e) => setF({ ...f, source_kind: e.target.value })}>
-            <option value="po">采购到货</option><option value="company">公司调入（多伦多、温哥华等）</option><option value="other">其他（退货、样品、期初…）</option></select></Field>
+            <option value="po">采购到货</option><option value="company">转运（多伦多、温哥华等）</option><option value="other">其他（退货、样品、期初…）</option></select></Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label={t('inv.qty')}><input className="input text-lg" type="number" inputMode="decimal" value={f.qty} onChange={(e) => setF({ ...f, qty: e.target.value })} /></Field>
             <Field label="单位" hint={sku && Object.keys(sku.conversions || {}).length ? `1 ${sku.base_unit} = ${Object.entries(sku.conversions).map(([u, n]) => `${n} ${u}`).join(' / ')}` : '未定义其他单位'}>
@@ -169,7 +169,7 @@ export function StockModule(_: ModProps) {
               <div className="flex items-start gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="font-medium">{r.sku_name}</div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500"><CatBadge c={catOf(r)} />{skuOf(r.sku_id)?.usage === 'production' && <Badge color="purple">自用</Badge>}<span>{r.warehouse}{r.warehouse_kind === 'external' && ' · 外库'}</span></div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500"><CatBadge c={catOf(r)} /><span>{r.warehouse}{r.warehouse_kind === 'external' && ' · 外库'}</span></div>
                 </div>
                 <div className="text-right">
                   <div className={`text-2xl font-bold leading-none ${r.below_safety ? 'text-red-600' : ''}`}>{num(r.available)}</div>
@@ -197,7 +197,6 @@ export function StockModule(_: ModProps) {
                         {l.lot_id && <button className="btn-ghost btn-sm" onClick={() => setDlg({ type: 'label', sku: skuOf(r.sku_id), lot: l })}><Printer size={14} />标签</button>}
                         {can('inventory.post') && <button className="btn-ghost btn-sm" onClick={() => setDlg({ type: 'count', row: r, lot: l })}>核数</button>}
                         {can('inventory.post') && l.on_hand > 0 && <button className="btn-ghost btn-sm" onClick={() => setDlg({ type: 'issue', row: r, lot: l })}>出库</button>}
-                        {can('inventory.post') && l.on_hand > 0 && FOOD.has(catOf(r)) && <button className="btn-ghost btn-sm" onClick={() => setDlg({ type: 'usage', row: r, lot: l })}>转用途</button>}
                       </div>
                     </div>
                   ))}
@@ -244,7 +243,6 @@ export function StockModule(_: ModProps) {
                         {l.lot_id && <button className="btn-ghost btn-sm" onClick={() => setDlg({ type: 'label', sku: skuOf(r.sku_id), lot: l })}><Printer size={12} /></button>}
                         {can('inventory.post') && <button className="btn-ghost btn-sm" onClick={() => setDlg({ type: 'count', row: r, lot: l })}>核数</button>}
                         {can('inventory.post') && l.on_hand > 0 && <button className="btn-ghost btn-sm" onClick={() => setDlg({ type: 'issue', row: r, lot: l })}>出库</button>}
-                        {can('inventory.post') && l.on_hand > 0 && FOOD.has(catOf(r)) && <button className="btn-ghost btn-sm" onClick={() => setDlg({ type: 'usage', row: r, lot: l })}>转用途</button>}
                       </td>
                     </tr>
                   ))}
@@ -255,7 +253,6 @@ export function StockModule(_: ModProps) {
         </table>
       </div>
       {!rows.length && <Empty />}
-      {dlg?.type === 'usage' && <UsageDialog sku={skuOf(dlg.row.sku_id)} skus={master.data.skus} row={dlg.row} lot={dlg.lot} onClose={() => setDlg(null)} onDone={reload} />}
       {dlg?.type === 'classify' && <ClassifyDialog skus={master.data.skus} onClose={() => setDlg(null)} onDone={reload} />}
       {dlg?.type === 'receive' && <ReceiveDialog master={master.data} onClose={() => setDlg(null)} onDone={reload} />}
       {dlg?.type === 'count' && <CountDialog master={master.data} row={dlg.row} lot={dlg.lot} onClose={() => setDlg(null)} onDone={reload} />}
@@ -317,7 +314,7 @@ function NewTransfer({ master, onClose, onDone }: any) {
   }
   const setLine = (i: number, p: any) => setF({ ...f, lines: f.lines.map((l: any, j: number) => (i === j ? { ...l, ...p } : l)) })
   return (
-    <Modal open onClose={onClose} title={inbound ? `新建调入（来自 ${src.name}）` : '新建调拨'} wide footer={<button className="btn-primary" onClick={save}>{t('common.save')}</button>}>
+    <Modal open onClose={onClose} title={inbound ? `新建转运订单（来自 ${src.name}）` : '新建调拨'} wide footer={<button className="btn-primary" onClick={save}>{t('common.save')}</button>}>
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="从哪里来"><select className="input" value={f.from_wh} onChange={(e) => { const w = master.warehouses.find((x: any) => x.id === e.target.value); setF({ ...f, from_wh: e.target.value, shipped_now: w && !w.tracked }) }}>
           {master.warehouses.filter((w: any) => w.active).map((w: any) => <option key={w.id} value={w.id}>{w.name}{w.tracked ? '' : '（来源地）'}</option>)}</select></Field>
@@ -339,7 +336,7 @@ function NewTransfer({ master, onClose, onDone }: any) {
       <Field label="备注（车次、柜号、BOL 等）"><input className="input" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
       <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={f.shipped_now} onChange={(e) => setF({ ...f, shipped_now: e.target.checked })} />对方已经发出：按单据数量直接记为「在途」</label>
       <p className="mt-2 text-xs text-slate-500">{inbound
-        ? `${src.name} 不在本系统管账：不会检查或扣减那边的库存，只在目的地记在途；到货时现场签收，短少/破损自动生成差异任务。装箱单、BOL、报关单可在调拨单里上传。`
+        ? `转运订单只记数量、不记成本。${src.name} 不在本系统管账：不会检查或扣减那边的库存，只在目的地记在途；到货时现场签收，短少/破损自动生成差异任务。装箱单、BOL、报关单可在调拨单里上传。`
         : '调拨申请不改变库存；实际发运才从来源仓扣减并进入在途。'}</p>
     </Modal>
   )
@@ -445,14 +442,14 @@ export function TransfersModule(_: ModProps) {
   return (
     <div>
       <div className="mb-3 flex gap-2">
-        {can('inventory.transfer') && <button className="btn-secondary" onClick={() => setNewOpen(true)}><Plus size={16} />新建调拨 / 调入</button>}
+        {can('inventory.transfer') && <button className="btn-secondary" onClick={() => setNewOpen(true)}><Plus size={16} />新建调拨 / 转运订单</button>}
         <ScanButton label="扫调拨单" onResult={scanTransfer} />
       </div>
       <div className="space-y-2">
         {list.data.map((tr: any) => (
           <button key={tr.id} onClick={() => setDetail(tr.id)} className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-slate-200 p-3 text-left text-sm hover:bg-slate-50 active:bg-slate-50">
             <span className="font-mono font-medium">{tr.code}</span>
-            {tr.inbound && <Badge color="purple">调入</Badge>}
+            {tr.inbound && <Badge color="purple">转运</Badge>}
             <Badge color={TR_LABEL[tr.status][1]}>{TR_LABEL[tr.status][0]}</Badge>
             <span className="text-slate-500">{tr.from_name} → {tr.to_name}</span>
             <span className="text-xs text-slate-400">{tr.lines.map((l: any) => `${l.sku_code} ×${num(l.qty_requested)}`).join('，')}</span>
@@ -662,27 +659,3 @@ export function TraceModule(_: ModProps) {
   )
 }
 
-/** 转用途：转卖 ↔ 自用（同一袋货买回来再决定多少腌制用）。Lot 跟过去，留审计。 */
-function UsageDialog({ sku, skus, row, lot, onClose, onDone }: any) {
-  const toast = useToast()
-  const [qty, setQty] = useState('')
-  const [reason, setReason] = useState('')
-  const self = (sku?.usage || 'resale') === 'resale'
-  const twin = sku?.twin_id && skus.find((x: any) => x.id === sku.twin_id)
-  const target = twin?.name || (self ? `${sku?.name}（自用）` : sku?.name.replace('（自用）', ''))
-  const save = async () => {
-    try {
-      const r = await post(`/api/inv/skus/${row.sku_id}/convert-usage`, { warehouse_id: row.warehouse_id, lot_id: lot.lot_id || null, qty: Number(qty), reason })
-      toast(`已转 ${r.qty} 到「${r.to}」`); onClose(); onDone()
-    } catch (e) { toast(errMsg(e), 'err') }
-  }
-  return (
-    <Modal open onClose={onClose} title={`转用途：${row.sku_name}`} footer={<button className="btn-primary" disabled={!Number(qty)} onClick={save}>确认转过去</button>}>
-      <div className="space-y-3">
-        <p className="text-sm text-slate-600">把 Lot <b>{lot.lot_code}</b> 的一部分从「{self ? '转卖' : '自用'}」转成「{self ? '自用' : '转卖'}」，记到「{target}」{!twin && '（没有这个商品，会自动建）'}。实物不动，只是分开记账。</p>
-        <Field label={`数量（${row.unit}，最多 ${lot.on_hand}）`}><input className="input" type="number" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} /></Field>
-        <Field label="原因（可空）"><input className="input" placeholder="如：这周腌料不够" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
-      </div>
-    </Modal>
-  )
-}

@@ -27,7 +27,7 @@ def test_SKU01_create_edit_deactivate(client, login):
     r = client.post("/api/inv/skus", json={"name": "测试 剁椒", "category": "干货", "tnt_item_no": "877897", "purchase_pack": 12}, headers=ops)
     assert r.status_code == 200 and r.json()["code"].startswith("QQ-")
     s = sku(client, ops, "测试 剁椒")
-    assert s["tnt_item_no"] == "877897" and s["purchase_pack"] == 12 and s["category"] == "干货" and s["active"]
+    assert s["tnt_item_no"] == "877897" and s["purchase_pack"] == 12 and s["category"] == "调料" and s["active"]
     assert client.post("/api/inv/skus", json={"name": "测试剁椒"}, headers=ops).status_code == 409             # 同名（忽略空格）
     assert client.post("/api/inv/skus", json={"name": "别的", "tnt_item_no": "877897"}, headers=ops).status_code == 409  # Item# 已被占用
     # 改：品名、内部编号、Item#（录错了 → 替换）、箱规

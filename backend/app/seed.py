@@ -32,6 +32,7 @@ def PROCUREMENT_MODULES():
         m("metric", "", "third", metric="po_pending_approval"), m("metric", "", "third", metric="po_overdue"),
         m("metric", "", "third", metric="receipts_pending"),
         m("purchasing", "采购单与收货"),
+        m("payables", "应付账款（账期）"),
         m("requisitions", "需求与报价对比"),
     ]
 
@@ -254,14 +255,14 @@ def seed_if_empty():
         ext = Warehouse(code="EXT1", name="外库 1（示例）", kind="external")
         db.add_all([wh597, ext] + canada_sources())
         skus = {
-            "RM-BEEF": Sku(code="RM-BEEF", name="示例 冷冻牛肉卷", category="原料肉", base_unit="箱", conversions={"磅": 20}),
-            "RM-SPICE": Sku(code="RM-SPICE", name="示例 香料包", category="干货", base_unit="箱", conversions={"包": 50}),
-            "PK-TRAY": Sku(code="PK-TRAY", name="示例 包装托盘", category="生产用品", base_unit="箱"),
-            "FG-SOUP": Sku(code="FG-SOUP", name="示例 成品汤料", category="干货", base_unit="箱"),
-            "FG-CHK-DICE": Sku(code="FG-CHK-DICE", name="示例 切粒鸡丁", category="冻货", base_unit="磅", catch_weight=True, ship_pack=50),
-            "FG-PORK-DICE": Sku(code="FG-PORK-DICE", name="示例 切粒咕咾肉", category="冻货", base_unit="磅", catch_weight=True, ship_pack=50),
-            "RM-CHK-LEG": Sku(code="RM-CHK-LEG", name="示例 鸡腿肉（原料）", category="原料肉", base_unit="磅", catch_weight=True, purchase_pack=40),
-            "RM-PORK-BUTT": Sku(code="RM-PORK-BUTT", name="示例 梅头肉（原料）", category="原料肉", base_unit="磅", catch_weight=True, purchase_pack=65),
+            "RM-BEEF": Sku(code="RM-BEEF", name="示例 冷冻牛肉卷", category="肉类", base_unit="箱", conversions={"磅": 20}),
+            "RM-SPICE": Sku(code="RM-SPICE", name="示例 香料包", category="调料", base_unit="箱", conversions={"包": 50}),
+            "PK-TRAY": Sku(code="PK-TRAY", name="示例 洋葱", category="蔬菜", base_unit="箱"),
+            "FG-SOUP": Sku(code="FG-SOUP", name="示例 成品汤料", category="调料", base_unit="箱"),
+            "FG-CHK-DICE": Sku(code="FG-CHK-DICE", name="示例 切粒鸡丁", category="肉类", base_unit="磅", catch_weight=True, ship_pack=50),
+            "FG-PORK-DICE": Sku(code="FG-PORK-DICE", name="示例 切粒咕咾肉", category="肉类", base_unit="磅", catch_weight=True, ship_pack=50),
+            "RM-CHK-LEG": Sku(code="RM-CHK-LEG", name="示例 鸡腿肉（原料）", category="肉类", base_unit="磅", catch_weight=True, purchase_pack=40),
+            "RM-PORK-BUTT": Sku(code="RM-PORK-BUTT", name="示例 梅头肉（原料）", category="肉类", base_unit="磅", catch_weight=True, purchase_pack=65),
         }
         db.add_all(skus.values())
         db.flush()
@@ -323,10 +324,10 @@ def seed_if_empty():
                               data={eq_f["设备/项目"]: "研磨机", eq_f["位置"]: "597 生产区"}, created_by=ops.id))
         # ---- 采购示例：需求 v1(5%) → v2(15%)，v2 两家报价；另一张已下单采购单（示例数据）----
         buyer = users["buyer"]
-        rq = Requisition(code="RQ-DEMO-001", title="原料包材询价（示例）", category="原料包材", owner_id=buyer.id, created_by=buyer.id)
+        rq = Requisition(code="RQ-DEMO-001", title="原料询价（示例）", category="cogs_meat", owner_id=buyer.id, created_by=buyer.id)
         db.add(rq)
         db.flush()
-        base = [{"key": "L1", "sku_id": skus["PK-TRAY"].id, "item_name": "示例 包装托盘", "base_qty": 100, "unit": "箱"},
+        base = [{"key": "L1", "sku_id": skus["PK-TRAY"].id, "item_name": "示例 洋葱", "base_qty": 100, "unit": "箱"},
                 {"key": "L2", "sku_id": skus["RM-SPICE"].id, "item_name": "示例 香料包", "base_qty": 40, "unit": "箱"}]
         v1 = RequisitionVersion(requisition_id=rq.id, version_no=1, margin_pct=5, lines=base, note="首次询价按 5% 余量", created_by=buyer.id)
         db.add(v1)
@@ -341,7 +342,7 @@ def seed_if_empty():
                      tax=0, lead_time_days=10, created_by=buyer.id))
         db.add(Quote(requisition_id=rq.id, version_id=v2.id, supplier="示例供应商 B", prices={"L1": 10.8, "L2": 41}, freight=120,
                      lead_time_days=6, created_by=buyer.id))
-        po = PurchaseOrder(code="PO-DEMO-001", supplier="示例供应商 C", category="原料包材", warehouse_id=wh597.id, status="ordered",
+        po = PurchaseOrder(code="PO-DEMO-001", supplier="示例供应商 C", category="cogs_vege", warehouse_id=wh597.id, status="ordered",
                            expected_date=None, freight=45, owner_id=buyer.id, created_by=buyer.id, note="示例：已下单待到货",
                            approval={"required": False, "limit": 2000, "total": 1045})
         db.add(po)
@@ -415,6 +416,7 @@ def seed_if_empty():
         ]})
         page("采购", "shopping-cart", "业务", 10, {"modules": PROCUREMENT_MODULES()})
         page("场地运营", "hammer", "业务", 11, {"modules": [
+            m("assets", "场地与物资"),
             m("kanban", "设备与建设进度", source="records", record_type_id=eq_rt.id),
             m("form", "新增设备/项目", "half", source="records", record_type_id=eq_rt.id),
             m("text", "说明", "half", body="建设验收与持续服务分开。设备「已验收」需要验收表与安装后照片，且需核验通过。"),
@@ -444,6 +446,64 @@ def seed_if_empty():
             m("trace", "追溯查询"),
             m("text", "参数说明", body="具体清洁浓度、接触时间、温度等参数由现场食品安全负责人依据实际条件制定并批准；本页参数为示例。"),
         ]})
+        db.commit()
+    finally:
+        db.close()
+
+
+def upgrade_redesign():
+    """一次性（2026-11-29 重新设计）：
+    - 库存分类换成 肉类 / 蔬菜 / 调料；包材、办公用品、机器不再是库存分类 → 未分类（库存页提示改记物资）
+    - 采购单分类换成 cogs_meat / cogs_vege / cogs_seasoning / transportation / daily_expense
+    - 采购页加「应付账款（账期）」，场地运营页加「场地与物资」（新页面版本发布，可回滚）
+    """
+    from .categories import ALL, OLD_NON_STOCK, SKU_TO_COGS, guess, normalize_po_category
+    db = SessionLocal()
+    try:
+        if not db.query(User).count() or db.get(AppSetting, "migration:redesign_v1"):
+            return
+        moved = {}
+        for s in db.query(Sku):
+            if s.category not in ALL:
+                new = "未分类" if s.category in OLD_NON_STOCK else guess(s.name, s.category)
+                moved[s.code] = [s.category, new]
+                s.category = new
+        po_moved = {}
+        from .models import POLine, PurchaseOrder, Requisition
+        skus = {s.id: s for s in db.query(Sku)}
+        for po in db.query(PurchaseOrder):
+            if po.category in ("cogs_meat", "cogs_vege", "cogs_seasoning", "transportation", "daily_expense"):
+                continue
+            lines = db.query(POLine).filter_by(po_id=po.id).all()
+            classes = [SKU_TO_COGS.get(skus[l.sku_id].category) for l in lines if l.sku_id in skus]
+            classes = [c for c in classes if c]
+            new = max(set(classes), key=classes.count) if classes else (normalize_po_category(po.category) or "daily_expense")
+            if new not in ("cogs_meat", "cogs_vege", "cogs_seasoning", "transportation", "daily_expense"):
+                new = "daily_expense"
+            po_moved[po.code] = [po.category, new]
+            po.category = new
+        for r in db.query(Requisition):
+            n = normalize_po_category(r.category)
+            r.category = n if n else "daily_expense"
+        actor = db.query(User).filter_by(role="sys_admin").first() or db.query(User).first()
+
+        def add_module(page_name, mod, after_type, note):
+            for p in db.query(Page).filter_by(name=page_name):
+                v = db.get(PageVersion, p.published_version_id) if p.published_version_id else None
+                mods = list(v.layout["modules"]) if v else []
+                if any(x["type"] == mod["type"] for x in mods):
+                    continue
+                at = max([i for i, x in enumerate(mods) if x["type"] == after_type] or [-1]) + 1
+                layout = normalize_layout({"modules": mods[:at] + [mod] + mods[at:]})
+                n = (max([x.version_no for x in db.query(PageVersion).filter_by(page_id=p.id)] or [0])) + 1
+                nv = PageVersion(page_id=p.id, version_no=n, layout=layout, note=note, published_by=actor.id)
+                db.add(nv)
+                db.flush()
+                p.published_version_id, p.draft, p.draft_rev = nv.id, copy.deepcopy(layout), p.draft_rev + 1
+
+        add_module("采购", m("payables", "应付账款（账期）"), "purchasing", "系统升级：加入应付账款（账期）")
+        add_module("场地运营", m("assets", "场地与物资"), "__top__", "系统升级：加入场地与物资（日常开销买的东西）")
+        db.add(AppSetting(key="migration:redesign_v1", value={"done": True, "skus": moved, "pos": po_moved}))
         db.commit()
     finally:
         db.close()

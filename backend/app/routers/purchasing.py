@@ -5,7 +5,7 @@
 → 发票三方核对 → 付款证明（已付款待核对）→ 财务核对签名。
 付款证明上传不等于核对完成；核对由财务签名。
 """
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -22,7 +22,10 @@ from .inventory import Dup, begin_posting, get_or_create_lot, txn
 router = APIRouter(prefix="/api/purchasing", tags=["purchasing"])
 
 SITE_TZ = ZoneInfo("America/Los_Angeles")
-CATEGORIES = ["设备", "耗材", "原料包材", "日常用品"]
+from ..categories import (ASSET_TYPES, COGS, COGS_TO_SKU, EXPENSE, PO_CATEGORIES, SKU_TO_COGS, guess_asset_type, normalize_asset_type,
+                          normalize_po_category, po_category_label)
+CATEGORIES = list(PO_CATEGORIES)  # 采购单五类：三类成本（进库存）+ 运输费 + 日常开销（只记钱）
+TERMS_OPTIONS = [0, 7, 14, 15, 30, 45, 60, 90]  # 0 = 现结 / 货到付款；其他天数也可以填
 # 灵活凭证：任何一种都可作为依据；都没有时可填写例外原因（留例外标签）
 SIGNOFF_PURPOSES = ["签收单", "收据", "到货照片", "发货单"]
 DOC_PURPOSES = {"invoice": ["发票"], "receipt": ["收据", "发票"], "none": []}
@@ -57,7 +60,95 @@ def approval_limit(db: Session) -> float:
 
 @router.get("/settings")
 def get_settings(u: User = Depends(current_user), db: Session = Depends(get_db)):
-    return {"approval_limit": approval_limit(db), "can_edit": can(u, "settings.purchasing"), "categories": CATEGORIES}
+    return {"approval_limit": approval_limit(db), "can_edit": can(u, "settings.purchasing"),
+            "categories": [{"key": k, "label": v, "stock": k in COGS} for k, v in PO_CATEGORIES.items()],
+            "asset_types": ASSET_TYPES, "terms_options": TERMS_OPTIONS, "supplier_terms": supplier_terms(db)}
+
+
+def _cat(v) -> str:
+    c = normalize_po_category(v)
+    if not c:
+        raise HTTPException(400, f"采购分类需为 {' / '.join(PO_CATEGORIES.values())}")
+    return c
+
+
+# ---------- 账期（供应商付款时间） ----------
+def _supkey(name: str) -> str:
+    return " ".join(str(name or "").lower().split())
+
+
+def supplier_terms(db: Session) -> dict:
+    s = db.get(AppSetting, "supplier_terms")
+    return dict((s.value or {}).get("terms", {})) if s else {}
+
+
+def default_terms(db: Session, supplier: str) -> int | None:
+    v = supplier_terms(db).get(_supkey(supplier))
+    return int(v["days"]) if isinstance(v, dict) and v.get("days") is not None else None
+
+
+class SupplierTermsIn(BaseModel):
+    supplier: str
+    days: int | None = None  # None = 删除默认账期
+
+
+@router.put("/supplier-terms")
+def put_supplier_terms(body: SupplierTermsIn, u: User = Depends(current_user), db: Session = Depends(get_db)):
+    """供应商默认账期（新建采购单自动带上，单张可改）。"""
+    require(u, "po.manage")
+    if body.days is not None and not 0 <= body.days <= 365:
+        raise HTTPException(400, "账期需在 0-365 天之间（0 = 现结）")
+    k = _supkey(body.supplier)
+    if not k:
+        raise HTTPException(400, "请写供应商")
+    s = db.get(AppSetting, "supplier_terms") or AppSetting(key="supplier_terms", value={"terms": {}})
+    terms = dict((s.value or {}).get("terms", {}))
+    old = terms.get(k)
+    if body.days is None:
+        terms.pop(k, None)
+    else:
+        terms[k] = {"name": body.supplier.strip(), "days": body.days}
+    s.value = {"terms": terms}
+    s.updated_by, s.updated_at = u.id, _now()
+    db.merge(s)
+    audit(db, u, "settings.supplier_terms", "setting", "supplier_terms", supplier=body.supplier, days=[old and old.get("days"), body.days])
+    db.commit()
+    return {"supplier_terms": terms}
+
+
+def _first_receipt_day(db, po) -> str | None:
+    r = db.query(Receipt).filter_by(po_id=po.id, status="posted").order_by(Receipt.posted_at).first()
+    return r.posted_at.astimezone(SITE_TZ).date().isoformat() if r and r.posted_at else None
+
+
+def due_info(db: Session, po: PurchaseOrder) -> dict:
+    """应付日：人工指定的 due_date 优先；否则 起算日 + 账期。起算日 = 票据日期 > 购买日期 > 首次收货日。"""
+    base = po.invoice_date or po.purchase_date or _first_receipt_day(db, po)
+    basis = "票据日期" if po.invoice_date else "购买日期" if po.purchase_date else "首次收货" if base else ""
+    due = po.due_date
+    how = "人工指定" if due else ""
+    if not due and po.terms_days is not None and base:
+        due = (date.fromisoformat(base) + timedelta(days=po.terms_days)).isoformat()
+        how = f"{basis} {base} + {po.terms_days} 天"
+    paid = po.payment_status in ("paid_pending", "reconciled")
+    today = datetime.now(SITE_TZ).date()
+    days_left = (date.fromisoformat(due) - today).days if due else None
+    if paid:
+        bucket = "paid"
+    elif not due:
+        bucket = "no_terms" if po.terms_days is None else "waiting"  # waiting：有账期但还没开票 / 没到货，起算日未定
+    elif days_left < 0:
+        bucket = "overdue"
+    elif days_left <= 7:
+        bucket = "this_week"
+    else:
+        bucket = "later"
+    return {"terms_days": po.terms_days, "invoice_date": po.invoice_date, "due_date": due, "due_how": how, "days_left": days_left,
+            "bucket": bucket, "paid_on": po.paid_on, "manual_due": bool(po.due_date)}
+
+
+def terms_label(days) -> str:
+    return "未设账期" if days is None else "现结" if days == 0 else f"Net {days}"
 
 
 class SettingsIn(BaseModel):
@@ -90,7 +181,7 @@ class ReqLine(BaseModel):
 
 class ReqIn(BaseModel):
     title: str
-    category: str = "原料包材"
+    category: str = "cogs_meat"
     margin_pct: float = 0
     lines: list[ReqLine]
     note: str = ""
@@ -125,7 +216,7 @@ def list_reqs(u: User = Depends(current_user), db: Session = Depends(get_db)):
     out = []
     for r in db.query(Requisition).order_by(Requisition.created_at.desc()).limit(200):
         v = db.get(RequisitionVersion, r.current_version_id)
-        out.append({"id": r.id, "code": r.code, "title": r.title, "category": r.category, "status": r.status,
+        out.append({"id": r.id, "code": r.code, "title": r.title, "category": r.category, "category_label": po_category_label(r.category), "status": r.status,
                     "owner": names.get(r.owner_id), "version_no": v.version_no if v else None, "margin_pct": v.margin_pct if v else None,
                     "quotes": db.query(Quote).filter_by(requisition_id=r.id).count(), "created_at": r.created_at})
     return out
@@ -134,8 +225,7 @@ def list_reqs(u: User = Depends(current_user), db: Session = Depends(get_db)):
 @router.post("/requisitions")
 def create_req(body: ReqIn, u: User = Depends(current_user), db: Session = Depends(get_db)):
     require(u, "po.manage")
-    if body.category not in CATEGORIES:
-        raise HTTPException(400, "分类无效")
+    body.category = _cat(body.category)
     r = Requisition(code=_code(db, Requisition, "RQ"), title=body.title, category=body.category, owner_id=u.id, created_by=u.id)
     db.add(r)
     db.flush()
@@ -255,7 +345,7 @@ def quote_to_po(qid: str, body: FromQuoteIn, u: User = Depends(current_user), db
     po = PurchaseOrder(code=_code(db, PurchaseOrder, "PO"), supplier=q.supplier, supplier_contact_id=q.supplier_contact_id,
                        category=r.category, warehouse_id=body.warehouse_id or _default_wh(db), requisition_id=r.id,
                        requisition_version_id=v.id, quote_id=q.id, expected_date=body.expected_date, tax=q.tax, freight=q.freight,
-                       install_fee=q.install_fee, owner_id=u.id, created_by=u.id,
+                       install_fee=q.install_fee, owner_id=u.id, created_by=u.id, terms_days=default_terms(db, q.supplier),
                        note=f"来自 {r.code} v{v.version_no}（余量 {v.margin_pct:g}%）报价：{q.supplier}")
     db.add(po)
     db.flush()
@@ -316,6 +406,20 @@ def _ev_count(db, target_type, target_id, purpose=None):
     return q.count()
 
 
+def _amount_due(po, total, payable) -> float:
+    """应付金额：登记了票据就按票据金额，否则按已收货金额（还没收货按订单金额）。"""
+    if po.invoice_amount is not None:
+        return round(po.invoice_amount, 2)
+    return payable if payable > 0 else total
+
+
+def line_cost_class(po: PurchaseOrder, sku: Sku | None) -> str:
+    """这一行的钱算哪一类：有商品按商品分类（肉类/蔬菜/调料），没分类的按采购单分类。"""
+    if sku is not None and sku.category in SKU_TO_COGS:
+        return SKU_TO_COGS[sku.category]
+    return po.category
+
+
 def po_out(db: Session, po: PurchaseOrder, u: User, names=None, detail=True):
     names = names or _names(db)
     lines = db.query(POLine).filter_by(po_id=po.id).order_by(POLine.sort).all()
@@ -323,7 +427,8 @@ def po_out(db: Session, po: PurchaseOrder, u: User, names=None, detail=True):
     today = datetime.now(SITE_TZ).date().isoformat()
     overdue = bool(po.expected_date and po.expected_date < today and po.status in ("ordered", "partial"))
     wh = db.get(Warehouse, po.warehouse_id) if po.warehouse_id else None
-    d = {"id": po.id, "code": po.code, "title": po.title, "supplier": po.supplier, "category": po.category, "status": po.status,
+    d = {"id": po.id, "code": po.code, "title": po.title, "supplier": po.supplier, "category": po.category,
+         "category_label": po_category_label(po.category), "stock": po.category in COGS, "status": po.status,
          "status_label": STATUS_LABEL[po.status], "expected_date": po.expected_date, "overdue": overdue, "total": total,
          "warehouse_id": po.warehouse_id, "warehouse": wh.name if wh else None, "owner": names.get(po.owner_id),
          "payment_status": po.payment_status, "payment_label": PAY_LABEL[po.payment_status], "version": po.version,
@@ -335,7 +440,8 @@ def po_out(db: Session, po: PurchaseOrder, u: User, names=None, detail=True):
          "missing_doc": po.doc_type != "none" and po.status in ("partial", "received", "closed") and po.payment_status != "reconciled"
          and not _ev_any(db, "po", po.id, DOC_PURPOSES.get(po.doc_type, ["发票"])),
          "received_pct": round(100 * sum(min(l.qty_received, l.qty_ordered) for l in lines) / max(sum(l.qty_ordered for l in lines), 1e-9)),
-         "created_at": po.created_at, "updated_at": po.updated_at}
+         "created_at": po.created_at, "updated_at": po.updated_at, "terms_label": terms_label(po.terms_days), **due_info(db, po)}
+    d["payable_amount"] = _amount_due(po, total, payable)
     if not detail:
         return d
     skus = {s.id: s for s in db.query(Sku).all()}
@@ -351,7 +457,9 @@ def po_out(db: Session, po: PurchaseOrder, u: User, names=None, detail=True):
         "lines": [{"id": l.id, "sku_id": l.sku_id, "sku_code": skus[l.sku_id].code if l.sku_id in skus else None,
                    "item_name": l.item_name, "unit": l.unit, "qty_ordered": l.qty_ordered, "unit_price": l.unit_price,
                    "amount": round(l.qty_ordered * l.unit_price, 2), "qty_received": l.qty_received, "qty_rejected": l.qty_rejected,
-                   "open_qty": round(max(l.qty_ordered - l.qty_received, 0), 3), "inventory": bool(l.sku_id)} for l in lines],
+                   "open_qty": round(max(l.qty_ordered - l.qty_received, 0), 3), "inventory": bool(l.sku_id),
+                   "asset_type": l.asset_type, "asset_note": l.asset_note,
+                   "cost_class": line_cost_class(po, skus.get(l.sku_id))} for l in lines],
         "receipts": [{"id": r.id, "code": r.code, "status": r.status, "lines": r.lines, "note": r.note,
                       "submitted_by": names.get(r.submitted_by), "submitted_at": r.submitted_at, "posted_by": names.get(r.posted_by),
                       "posted_at": r.posted_at, "self_posted": r.posted_by == r.submitted_by and r.status == "posted",
@@ -382,14 +490,18 @@ class POLineIn(BaseModel):
     unit: str | None = None
     qty_ordered: float
     unit_price: float = 0
+    asset_type: str = ""   # 日常开销行：场地建设 / 设备 / 生产材料 / 机器 / 办公用品（不填按品名猜，猜不出 = 待分类）
+    asset_note: str = ""
 
 
 class POIn(BaseModel):
     supplier: str
     supplier_contact_id: str | None = None
-    category: str = "原料包材"
+    category: str = "cogs_meat"
     warehouse_id: str | None = None
     expected_date: str | None = None
+    terms_days: int | None = None  # 不填 = 用供应商默认账期
+    due_date: str | None = None
     tax: float = 0
     freight: float = 0
     install_fee: float = 0
@@ -398,6 +510,7 @@ class POIn(BaseModel):
 
 
 def _set_lines(db, po, lines: list[POLineIn]):
+    """按采购分类检查每一行：成本类的货品行收货进库存；运输费 / 日常开销不进库存（不能挂商品）。"""
     if not lines or any(l.qty_ordered <= 0 or l.unit_price < 0 for l in lines):
         raise HTTPException(400, "至少一行；数量大于 0，单价不为负")
     db.query(POLine).filter_by(po_id=po.id).delete()
@@ -408,18 +521,29 @@ def _set_lines(db, po, lines: list[POLineIn]):
         name = (l.item_name or (sku.name if sku else "")).strip()
         if not name:
             raise HTTPException(400, "非库存行需要填写品名")
+        if sku and po.category in EXPENSE:
+            raise HTTPException(400, f"「{name}」是库存商品：{po_category_label(po.category)}不进库存。"
+                                     f"买的是肉 / 菜 / 调料请用成本类采购单（同一张小票可以拆成两张）")
+        at = ""
+        if po.category == "daily_expense":
+            at = normalize_asset_type(l.asset_type)
+            if at is None:
+                raise HTTPException(400, f"物资类型需为 {' / '.join(ASSET_TYPES)}（可不填，之后在「场地与物资」里补）")
+            at = at or guess_asset_type(name)
         db.add(POLine(po_id=po.id, sku_id=l.sku_id, item_name=name, unit=l.unit or (sku.base_unit if sku else "件"),
-                      qty_ordered=l.qty_ordered, unit_price=l.unit_price, sort=i))
+                      qty_ordered=l.qty_ordered, unit_price=l.unit_price, sort=i, asset_type=at, asset_note=(l.asset_note or "").strip()[:300]))
 
 
 @router.post("/pos")
 def create_po(body: POIn, u: User = Depends(current_user), db: Session = Depends(get_db)):
     require(u, "po.manage")
-    if body.category not in CATEGORIES:
-        raise HTTPException(400, "分类无效")
+    body.category = _cat(body.category)
     if min(body.tax, body.freight, body.install_fee) < 0:
         raise HTTPException(400, "费用不能为负")
+    _check_terms(body.terms_days, body.due_date)
     po = PurchaseOrder(code=_code(db, PurchaseOrder, "PO"), **body.model_dump(exclude={"lines"}), owner_id=u.id, created_by=u.id)
+    if po.terms_days is None:
+        po.terms_days = default_terms(db, po.supplier)
     po.warehouse_id = po.warehouse_id or _default_wh(db)
     db.add(po)
     db.flush()
@@ -434,9 +558,25 @@ def get_po(pid: str, u: User = Depends(current_user), db: Session = Depends(get_
     return po_out(db, get_or_404(db, PurchaseOrder, pid, "采购单不存在"), u)
 
 
+def _check_terms(days, due):
+    if days is not None and not 0 <= days <= 365:
+        raise HTTPException(400, "账期需在 0-365 天之间（0 = 现结）")
+    for v in (due,):
+        if v:
+            try:
+                date.fromisoformat(v[:10])
+            except ValueError:
+                raise HTTPException(400, "日期格式需为 YYYY-MM-DD")
+
+
 class POPatch(BaseModel):
     version: int
     supplier: str | None = None
+    category: str | None = None
+    terms_days: int | None = None
+    clear_terms: bool = False      # 改成“未设账期”
+    invoice_date: str | None = None
+    due_date: str | None = None    # 人工指定应付日；"" = 取消人工指定，按账期算
     expected_date: str | None = None
     note: str | None = None
     warehouse_id: str | None = None
@@ -450,11 +590,31 @@ def apply_po_patch(db: Session, u: User, po: PurchaseOrder, body: POPatch, via: 
     require(u, "po.manage")
     if body.version != po.version:
         raise HTTPException(409, {"msg": "采购单已被他人修改，请刷新后再保存", "current_version": po.version})
-    money_change = any(v is not None for v in (body.tax, body.freight, body.install_fee, body.lines, body.supplier))
+    money_change = any(v is not None for v in (body.tax, body.freight, body.install_fee, body.lines, body.supplier, body.category))
     if money_change and po.status not in ("draft", "rejected"):
-        raise HTTPException(409, "已提交审批或下单的采购单不能改供应商、金额或行；如需变更请取消后重建")
+        raise HTTPException(409, "已提交审批或下单的采购单不能改供应商、分类、金额或行；如需变更请取消后重建")
+    if body.category is not None:
+        body.category = _cat(body.category)
+        if body.lines is None and body.category != po.category:
+            raise HTTPException(400, "改分类请连同采购行一起保存（行的规则跟分类走）")
+    _check_terms(body.terms_days, body.due_date)
+    if body.invoice_date:
+        _check_terms(None, body.invoice_date)
     diff = {}
-    for k in ("supplier", "expected_date", "note", "warehouse_id", "tax", "freight", "install_fee"):
+    if body.clear_terms and po.terms_days is not None:
+        diff["terms_days"] = [po.terms_days, None]
+        po.terms_days = None
+    if body.due_date is not None:
+        nv = body.due_date[:10] or None
+        if nv != po.due_date:
+            diff["due_date"] = [po.due_date, nv]
+            po.due_date = nv
+    if body.invoice_date is not None:
+        nv = body.invoice_date[:10] or None
+        if nv != po.invoice_date:
+            diff["invoice_date"] = [po.invoice_date, nv]
+            po.invoice_date = nv
+    for k in ("supplier", "category", "terms_days", "expected_date", "note", "warehouse_id", "tax", "freight", "install_fee"):
         v = getattr(body, k)
         if v is not None and v != getattr(po, k):
             diff[k] = [getattr(po, k), v]
@@ -726,6 +886,7 @@ class InvoiceIn(BaseModel):
     invoice_no: str = ""
     invoice_amount: float
     reason: str = ""  # 无票据时必填
+    invoice_date: str | None = None  # 票据日期（账期从这天起算）
 
 
 @router.post("/pos/{pid}/invoice")
@@ -744,6 +905,9 @@ def set_invoice(pid: str, body: InvoiceIn, u: User = Depends(current_user), db: 
     if body.doc_type == "none":
         _add_exception(db, po, u, "无票据", body.reason)
     po.doc_type, po.invoice_no, po.invoice_amount = body.doc_type, body.invoice_no.strip(), body.invoice_amount
+    if body.invoice_date:
+        _check_terms(None, body.invoice_date)
+        po.invoice_date = body.invoice_date[:10]
     if po.payment_status == "none":
         po.payment_status = "invoiced"
     _bump(po)
@@ -756,6 +920,7 @@ class PaymentIn(BaseModel):
     status: str  # paid_pending | reconciled
     note: str = ""
     exception_reason: str = ""  # 没有付款凭证（如现金）时填写
+    paid_on: str | None = None  # 实际付款日期（不填 = 今天）
 
 
 @router.post("/pos/{pid}/payment")
@@ -769,7 +934,10 @@ def set_payment(pid: str, body: PaymentIn, u: User = Depends(current_user), db: 
             if not body.exception_reason.strip():
                 raise HTTPException(409, "请上传付款证明或收据；确实没有凭证（如现金）时填写例外原因")
             _add_exception(db, po, u, "付款无凭证", body.exception_reason)
+        if body.paid_on:
+            _check_terms(None, body.paid_on)
         po.payment_status = "paid_pending"
+        po.paid_on = (body.paid_on or "")[:10] or datetime.now(SITE_TZ).date().isoformat()
     elif body.status == "reconciled":
         require(u, "finance.reconcile")
         if po.invoice_amount is None:
@@ -799,11 +967,14 @@ class QuickLine(BaseModel):
     qty: float
     unit_price: float = 0
     lot_code: str | None = None
+    asset_type: str = ""
+    asset_note: str = ""
 
 
 class QuickIn(BaseModel):
     supplier: str
-    category: str = "日常用品"
+    category: str = "daily_expense"
+    terms_days: int | None = None  # 没付款（挂账）时的账期；不填用供应商默认
     warehouse_id: str | None = None
     lines: list[QuickLine]
     tax: float = 0
@@ -836,17 +1007,22 @@ def do_quick_purchase(db: Session, u: User, body: QuickIn) -> dict:
         raise HTTPException(400, f"付款方式需为 {' / '.join(k for k in PAYMETHOD_LABEL if k)}")
     if body.payment_method == "personal" and not body.paid_by.strip():
         raise HTTPException(400, "个人垫付请写是谁付的（以后报销用）")
-    if body.category not in CATEGORIES or body.doc_type not in DOC_LABEL:
-        raise HTTPException(400, "分类或票据类型无效")
+    body.category = _cat(body.category)
+    if body.doc_type not in DOC_LABEL:
+        raise HTTPException(400, "票据类型无效")
+    _check_terms(body.terms_days, None)
+    day = (body.purchase_date or "")[:10] or None
     po = PurchaseOrder(code=_code(db, PurchaseOrder, "PO"), supplier=body.supplier, category=body.category,
+                       terms_days=body.terms_days if body.terms_days is not None else default_terms(db, body.supplier),
+                       paid_on=(day or datetime.now(SITE_TZ).date().isoformat()) if body.paid else None,
                        warehouse_id=body.warehouse_id or _default_wh(db), tax=body.tax, freight=body.freight, quick=True,
                        note=("补录已完成采购。" + body.note).strip(), owner_id=u.id, created_by=u.id, status="received",
                        doc_type=body.doc_type, invoice_no=body.doc_no, purchase_date=(body.purchase_date or "")[:10] or None,
                        payment_method=body.payment_method, paid_by=body.paid_by.strip())
     db.add(po)
     db.flush()
-    _set_lines(db, po, [POLineIn(sku_id=l.sku_id, item_name=l.item_name, unit=l.unit, qty_ordered=l.qty, unit_price=l.unit_price)
-                        for l in body.lines])
+    _set_lines(db, po, [POLineIn(sku_id=l.sku_id, item_name=l.item_name, unit=l.unit, qty_ordered=l.qty, unit_price=l.unit_price,
+                                 asset_type=l.asset_type, asset_note=l.asset_note) for l in body.lines])
     db.flush()
     lines = db.query(POLine).filter_by(po_id=po.id).order_by(POLine.sort).all()
     total, _, _ = _totals(po, lines)
@@ -877,3 +1053,95 @@ def do_quick_purchase(db: Session, u: User, body: QuickIn) -> dict:
     audit(db, u, "po.quick", "po", po.id, total=total, after_the_fact_approval=total > limit, doc_type=body.doc_type,
           payment=body.payment_method or None, paid_by=body.paid_by or None)
     return {"id": po.id, "code": po.code, "total": total, "needs_approval": total > limit}
+
+
+# ---------- 应付账款（按账期） ----------
+PAYABLE_STATUSES = ("ordered", "partial", "received", "closed")
+BUCKET_LABEL = {"overdue": "已逾期", "this_week": "7 天内到期", "later": "以后到期", "waiting": "待起算（未开票 / 未到货）",
+                "no_terms": "未设账期", "paid": "已付"}
+
+
+@router.get("/payables")
+def payables(include_paid: bool = False, u: User = Depends(current_user), db: Session = Depends(get_db)):
+    """该给供应商付多少钱、什么时候付：按应付日排，逾期在最前。"""
+    if not (can(u, "po.manage") or can(u, "finance.reconcile")):
+        raise HTTPException(403, "无权查看应付账款")
+    rows, sums = [], {k: 0.0 for k in BUCKET_LABEL}
+    counts = {k: 0 for k in BUCKET_LABEL}
+    for po in db.query(PurchaseOrder).filter(PurchaseOrder.status.in_(PAYABLE_STATUSES)):
+        lines = db.query(POLine).filter_by(po_id=po.id).all()
+        total, payable, _ = _totals(po, lines)
+        di = due_info(db, po)
+        amt = _amount_due(po, total, payable)
+        if di["bucket"] == "paid" and not include_paid:
+            sums["paid"] += amt
+            counts["paid"] += 1
+            continue
+        sums[di["bucket"]] += amt
+        counts[di["bucket"]] += 1
+        rows.append({"id": po.id, "code": po.code, "supplier": po.supplier, "category": po.category, "category_label": po_category_label(po.category),
+                     "amount": amt, "status": po.status, "status_label": STATUS_LABEL[po.status], "payment_status": po.payment_status,
+                     "payment_label": PAY_LABEL[po.payment_status], "terms_label": terms_label(po.terms_days), "invoice_no": po.invoice_no,
+                     "purchase_date": po.purchase_date, **di, "bucket_label": BUCKET_LABEL[di["bucket"]]})
+    order = {"overdue": 0, "this_week": 1, "later": 2, "waiting": 3, "no_terms": 4, "paid": 5}
+    rows.sort(key=lambda r: (order[r["bucket"]], r["due_date"] or "9999", r["code"]))
+    return {"rows": rows, "summary": [{"bucket": k, "label": BUCKET_LABEL[k], "amount": round(sums[k], 2), "count": counts[k]} for k in BUCKET_LABEL],
+            "supplier_terms": supplier_terms(db)}
+
+
+# ---------- 场地与物资（日常开销买的东西：不进库存） ----------
+@router.get("/assets")
+def assets(type: str | None = None, q: str = "", u: User = Depends(current_user), db: Session = Depends(get_db)):
+    """场地建设 / 设备 / 生产材料 / 机器 / 办公用品：来自日常开销采购单的每一行（买了什么、多少钱、哪天、哪家、有没有票据）。"""
+    pos = {p.id: p for p in db.query(PurchaseOrder).filter(PurchaseOrder.category == "daily_expense",
+                                                           PurchaseOrder.status.notin_(("cancelled", "rejected")))}
+    n = q.strip().lower()
+    rows, by_type = [], {t: {"type": t, "amount": 0.0, "count": 0} for t in ASSET_TYPES + [""]}
+    for l in db.query(POLine).filter(POLine.po_id.in_(list(pos) or [""])).order_by(POLine.sort):
+        po = pos[l.po_id]
+        if n and n not in f"{l.item_name} {po.supplier} {po.code} {l.asset_note}".lower():
+            continue
+        amt = round(l.qty_ordered * l.unit_price, 2)
+        by_type[l.asset_type if l.asset_type in by_type else ""]["amount"] += amt
+        by_type[l.asset_type if l.asset_type in by_type else ""]["count"] += 1
+        if type is not None and (l.asset_type or "") != type:
+            continue
+        rows.append({"line_id": l.id, "po_id": po.id, "po_code": po.code, "supplier": po.supplier, "item_name": l.item_name,
+                     "qty": l.qty_ordered, "unit": l.unit, "unit_price": l.unit_price, "amount": amt, "asset_type": l.asset_type,
+                     "asset_note": l.asset_note, "date": po.purchase_date or (po.created_at.astimezone(SITE_TZ).date().isoformat() if po.created_at else None),
+                     "status": po.status, "status_label": STATUS_LABEL[po.status], "payment_label": PAY_LABEL[po.payment_status],
+                     "has_doc": bool(_ev_any(db, "po", po.id, ["发票", "收据"]))})
+    rows.sort(key=lambda r: (r["date"] or "", r["po_code"]), reverse=True)
+    summary = [{**v, "amount": round(v["amount"], 2), "label": v["type"] or "待分类"} for v in by_type.values()]
+    return {"rows": rows, "summary": summary, "types": ASSET_TYPES}
+
+
+class AssetPatch(BaseModel):
+    asset_type: str | None = None
+    asset_note: str | None = None
+
+
+@router.patch("/po-lines/{lid}/asset")
+def patch_asset(lid: str, body: AssetPatch, u: User = Depends(current_user), db: Session = Depends(get_db)):
+    """改物资类型 / 备注（放在哪、给谁用）。不改金额，已下单、已付款的也能改。"""
+    require(u, "po.manage")
+    l = get_or_404(db, POLine, lid, "采购行不存在")
+    po = db.get(PurchaseOrder, l.po_id)
+    if po.category != "daily_expense":
+        raise HTTPException(400, "只有日常开销的采购行记物资类型")
+    diff = {}
+    if body.asset_type is not None:
+        at = normalize_asset_type(body.asset_type)
+        if at is None:
+            raise HTTPException(400, f"物资类型需为 {' / '.join(ASSET_TYPES)}")
+        if at != l.asset_type:
+            diff["asset_type"] = [l.asset_type, at]
+            l.asset_type = at
+    if body.asset_note is not None and body.asset_note.strip() != l.asset_note:
+        diff["asset_note"] = [l.asset_note, body.asset_note.strip()[:300]]
+        l.asset_note = body.asset_note.strip()[:300]
+    if diff:
+        db.add(RecordHistory(target_type="po", target_id=po.id, version=po.version, changed_by=u.id, diff={f"{l.item_name}": diff}, via="asset"))
+        audit(db, u, "po.asset_updated", "po", po.id, line=l.id, **diff)
+        db.commit()
+    return {"line_id": l.id, "asset_type": l.asset_type, "asset_note": l.asset_note}

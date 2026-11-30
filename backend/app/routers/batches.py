@@ -22,7 +22,7 @@ from .inventory import Dup, TLineIn, TransferIn, balance, begin_posting, create_
 router = APIRouter(prefix="/api/batches", tags=["batches"])
 
 SITE_TZ = ZoneInfo("America/Los_Angeles")
-from ..categories import SKU_CATEGORIES, UNCATEGORIZED, FOOD, normalize as norm_category
+from ..categories import SKU_CATEGORIES, UNCATEGORIZED, FOOD, normalize as norm_category, not_stock_hint
 KIND_LABEL = {"sku_upsert": "商品主档", "stock_count": "期初 / 盘点数量", "inbound": "调入（外库 / 公司）", "order": "客户订单（PO）",
               "alias_upsert": "商品对照（一物多码）", "sku_merge": "合并商品", "purchase": "采购小票"}
 KIND_PERM = {"sku_upsert": "inventory.master", "stock_count": "inventory.post", "inbound": "inventory.transfer", "order": "order.manage",
@@ -73,7 +73,7 @@ def _analyze_sku(db: Session, rows: list[dict]):
         given = r.get("category")
         cat = norm_category(given, name or (skus[code].name if code in skus else "")) if given else (skus[code].category if code in skus else UNCATEGORIZED)
         if cat is None:
-            res["messages"].append(f"分类需为 {'/'.join(SKU_CATEGORIES)}")
+            res["messages"].append(not_stock_hint(given))
         conv = r.get("conversions") or {}
         if not isinstance(conv, dict) or any(not isinstance(v, (int, float)) or v <= 0 for v in conv.values()):
             res["messages"].append("单位换算需为 {单位: 每个基本单位等于多少} 且大于 0")
@@ -614,9 +614,21 @@ def purchase_dups(db: Session, meta: dict, exclude_batch: str | None = None) -> 
     return hits
 
 
+def _line_category(r: dict, sku) -> tuple[str | None, str]:
+    """小票一行记到哪类采购：商品行按商品分类（肉类/蔬菜/调料）；行上写了 category 以它为准；费用行默认日常开销。"""
+    from ..categories import COGS, EXPENSE, SKU_TO_COGS, normalize_po_category
+    given = normalize_po_category(r.get("category")) if r.get("category") else None
+    if sku is None:
+        return (given if given in EXPENSE else "daily_expense"), ""
+    if given in COGS:
+        return given, ""
+    c = SKU_TO_COGS.get(sku.category)
+    return c, ("" if c else f"「{sku.name}」还没分类（肉类 / 蔬菜 / 调料），请选这一行记哪类成本")
+
+
 def _analyze_purchase(db: Session, meta: dict, rows: list[dict], batch_id: str | None = None):
     from . import aliases as al
-    from .. import usage as us
+    from ..categories import guess_asset_type, normalize_asset_type, po_category_label
     skus = {s.code: s for s in db.query(Sku)}
     whs = {w.code: w for w in db.query(Warehouse)}
     header = []
@@ -652,7 +664,10 @@ def _analyze_purchase(db: Session, meta: dict, rows: list[dict], batch_id: str |
             continue
         hint = str(r.get("usage") or "").strip().lower()
         if hint in ("expense", "费用", "不入库"):
-            res.update({"action": "expense", "changes": {"费用（不入库）": [None, f"${amount:,.2f}"]}})
+            cat, _ = _line_category(r, None)
+            at = (normalize_asset_type(r.get("asset_type")) or guess_asset_type(res["key"])) if cat == "daily_expense" else ""
+            res.update({"action": "expense", "category": cat, "asset_type": at,
+                        "changes": {po_category_label(cat) + (f" · {at}" if at else ""): [None, f"${amount:,.2f}（不进库存）"]}})
             out.append(res)
             continue
         m = al.resolve_row(db, r, "supplier", meta.get("supplier") or "", skus)
@@ -660,7 +675,7 @@ def _analyze_purchase(db: Session, meta: dict, rows: list[dict], batch_id: str |
         if not sku:
             res["action"] = "unmapped"
             res["changes"] = {"数量": [None, f"{qty:g} {r.get('unit') or ''}".strip()], "金额": [None, f"${amount:,.2f}"]}
-            res["messages"].append("还没对上我们的商品：选一个商品（确认后记住这家店的叫法），或标「不入库（费用）」")
+            res["messages"].append("还没对上我们的商品：选一个商品（确认后记住这家店的叫法），或标「不入库（费用 / 物资）」")
             out.append(res)
             continue
         qb, err = al.to_base_qty(sku, qty, r.get("unit"), m["alias"])
@@ -676,16 +691,13 @@ def _analyze_purchase(db: Session, meta: dict, rows: list[dict], batch_id: str |
         if not lot and sku.category in FOOD:
             lot = _auto_lot(meta)
             res["messages"].append(f"小票没有 Lot，自动编 {lot}（能追溯到这次采购）")
-        self_q = _num(r.get("self_qty")) or 0
-        if hint in ("production", "自用", "生产") and (sku.usage or "resale") == "resale" and not self_q:
-            self_q = qb
-        self_q = min(max(self_q, 0), qb) if (sku.usage or "resale") == "resale" and sku.category in FOOD else 0
-        res.update({"action": "stock", "sku_id": sku.id, "qty_base": qb, "unit": sku.base_unit, "lot_code": lot, "self_qty": self_q,
-                    "usage": sku.usage, "remember": _should_remember(r, m["how"]) or m["how"] in ("name_exact",)})
-        dest = f"{sku.name} {qb - self_q:g} {sku.base_unit}" if qb - self_q > 1e-9 else ""
-        if self_q:
-            dest = (dest + "；" if dest else "") + f"自用 {self_q:g} {sku.base_unit} → 「{sku.name}{us.SUFFIX}」"
-        res["changes"] = {"入库": [None, dest], "金额": [None, f"${amount:,.2f}"]}
+        cat, why = _line_category(r, sku)
+        if why:
+            res["messages"].append(why)
+        res.update({"action": "stock", "sku_id": sku.id, "qty_base": qb, "unit": sku.base_unit, "lot_code": lot, "category": cat,
+                    "remember": _should_remember(r, m["how"]) or m["how"] in ("name_exact",)})
+        res["changes"] = {"入库": [None, f"{sku.name} {qb:g} {sku.base_unit}"],
+                          (po_category_label(cat) if cat else "成本类别（待选）"): [None, f"${amount:,.2f}"]}
         out.append(res)
     tax, total = _num(meta.get("tax")) or 0, _num(meta.get("total"))
     if total is not None and abs(lines_sum + tax - total) > 0.02 and out:
@@ -878,14 +890,15 @@ def apply(bid: str, body: ApplyIn, u: User = Depends(current_user), db: Session 
             applied.append(i)
     elif b.kind == "purchase":
         from . import aliases as al
-        from .. import usage as us
+        from ..categories import COGS, EXPENSE, guess_asset_type, normalize_asset_type, normalize_po_category
         from .purchasing import QuickIn, QuickLine, do_quick_purchase
         from ..models import EvidenceLink, EvidenceVersion
         from .evidence import create_link
         meta = b.meta or {}
         whs = {w.code: w for w in db.query(Warehouse)}
         w = _find_wh(whs, meta.get("warehouse_code") or "WH597")
-        qlines = []
+        groups: dict[str, list] = {}   # 采购分类 → 行；一张小票里不同类的东西拆成几张采购单（同一个票据号）
+        amounts: dict[str, float] = {}
         for i in chosen:
             a, r = an[i], b.rows[i]
             ov = body.overrides.get(str(i)) or body.overrides.get(i) or {}
@@ -893,8 +906,14 @@ def apply(bid: str, body: ApplyIn, u: User = Depends(current_user), db: Session 
                 skipped.append(i)
                 continue
             qty = float(r.get("qty"))
+            ov_cat = normalize_po_category(ov.get("category")) if ov.get("category") else None
             if ov.get("expense") or (a["action"] == "expense" and not ov.get("sku_id")):
-                qlines.append(QuickLine(item_name=a["key"] or "费用", unit=r.get("unit") or "", qty=qty, unit_price=round(a["amount"] / qty, 4)))
+                cat = ov_cat if ov_cat in EXPENSE else (a.get("category") if a.get("category") in EXPENSE else "daily_expense")
+                at = normalize_asset_type(ov.get("asset_type")) if ov.get("asset_type") else None
+                at = at if at is not None else (a.get("asset_type") or guess_asset_type(a["key"])) if cat == "daily_expense" else ""
+                groups.setdefault(cat, []).append(QuickLine(item_name=a["key"] or "费用", unit=r.get("unit") or "", qty=qty,
+                                                            unit_price=round(a["amount"] / qty, 4), asset_type=at or ""))
+                amounts[cat] = amounts.get(cat, 0) + a["amount"]
                 applied.append(i)
                 continue
             pick = _pick(db, b, an, i, body, ("stock",))
@@ -905,25 +924,37 @@ def apply(bid: str, body: ApplyIn, u: User = Depends(current_user), db: Session 
             if remember:
                 al.remember_from_row(db, u, r, "supplier", meta.get("supplier"), sku, factor)
             lot = a.get("lot_code") or str(r.get("lot_code") or "").strip() or (_auto_lot(meta) if sku.category in FOOD else None)
-            self_q = _num(ov.get("self_qty")) if ov.get("self_qty") not in (None, "") else (a.get("self_qty") or 0)
-            self_q = min(max(self_q or 0, 0), qb) if (sku.usage or "resale") == "resale" and sku.category in FOOD else 0
+            cat = ov_cat if ov_cat in COGS else (a.get("category") if a.get("category") in COGS else None)
+            if not cat:
+                a["messages"].append(f"「{sku.name}」没选记哪类成本（肉类 / 蔬菜 / 调料），这一行没记")
+                skipped.append(i)
+                continue
             price = round(a["amount"] / qb, 4) if qb else 0
-            if qb - self_q > 1e-9:
-                qlines.append(QuickLine(sku_id=sku.id, unit=sku.base_unit, qty=round(qb - self_q, 4), unit_price=price, lot_code=lot))
-            if self_q > 1e-9:
-                t = us.twin(db, u, sku)
-                qlines.append(QuickLine(sku_id=t.id, unit=t.base_unit, qty=round(self_q, 4), unit_price=price, lot_code=lot))
+            groups.setdefault(cat, []).append(QuickLine(sku_id=sku.id, unit=sku.base_unit, qty=round(qb, 4), unit_price=price, lot_code=lot))
+            amounts[cat] = amounts.get(cat, 0) + a["amount"]
             applied.append(i)
-        if qlines:
+        if groups:
             pay = PAY_NORM.get(str(meta.get("payment_method") or "").strip().lower(), "other")
-            r = do_quick_purchase(db, u, QuickIn(
-                supplier=str(meta.get("supplier")).strip(), category="原料包材" if any(l.sku_id for l in qlines) else "日常用品",
-                warehouse_id=w.id if w else None, lines=qlines, tax=_num(meta.get("tax")) or 0, paid=True, doc_type="receipt",
-                doc_no=str(meta.get("receipt_no") or ""), doc_amount=_num(meta.get("total")), purchase_date=meta.get("purchase_date"),
-                payment_method=pay, paid_by=str(meta.get("paid_by") or ""), note=f"{b.code} 小票录入。{body.note}".strip()))
-            for l in db.query(EvidenceLink).filter_by(target_type="batch", target_id=b.id, active=True):  # 小票原件跟到采购单
-                create_link(db, u, db.get(EvidenceVersion, l.evidence_version_id), "po", r["id"], l.purpose)
-            b.result = {**(b.result or {}), "po_id": r["id"], "po_code": r["code"], "needs_approval": r["needs_approval"]}
+            tax, doc_total = _num(meta.get("tax")) or 0, _num(meta.get("total"))
+            goods = sum(amounts.values()) or 1
+            made, left_tax = [], tax
+            order = sorted(groups, key=lambda c: -amounts[c])
+            for k, cat in enumerate(order):
+                share = round(tax * amounts[cat] / goods, 2) if k < len(order) - 1 else round(left_tax, 2)  # 税按金额分摊，尾差给最后一张
+                left_tax -= share
+                single = len(order) == 1
+                r = do_quick_purchase(db, u, QuickIn(
+                    supplier=str(meta.get("supplier")).strip(), category=cat, warehouse_id=w.id if w else None, lines=groups[cat], tax=share,
+                    paid=True, doc_type="receipt", doc_no=str(meta.get("receipt_no") or ""),
+                    doc_amount=doc_total if single else round(amounts[cat] + share, 2), purchase_date=meta.get("purchase_date"),
+                    payment_method=pay, paid_by=str(meta.get("paid_by") or ""),
+                    note=(f"{b.code} 小票录入。" + ("" if single else f"同一张小票按类拆成 {len(order)} 张采购单（小票总额 ${doc_total or 0:,.2f}）。")
+                          + body.note).strip()))
+                for l in db.query(EvidenceLink).filter_by(target_type="batch", target_id=b.id, active=True):  # 小票原件跟到每张采购单
+                    create_link(db, u, db.get(EvidenceVersion, l.evidence_version_id), "po", r["id"], l.purpose)
+                made.append({"id": r["id"], "code": r["code"], "category": cat, "needs_approval": r["needs_approval"]})
+            b.result = {**(b.result or {}), "po_id": made[0]["id"], "po_code": "、".join(x["code"] for x in made),
+                        "needs_approval": any(x["needs_approval"] for x in made), "pos": made}
     elif b.kind == "sku_merge":
         from .. import sku_merge
         for i in chosen:

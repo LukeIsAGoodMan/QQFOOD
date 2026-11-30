@@ -148,18 +148,20 @@ def test_meat_delivered_backfill_raw_purchase_and_use(client, login):
 
 
 def test_costco_mixed_receipt_and_units(client, login):
-    """一张 Costco 小票：插头（维修材料，只记采购金额）、手套（生产用品，新建商品并入库）、五香粉（调料，单位换算不明确先拦下）。"""
+    """一张 Costco 小票：插头（维修材料）、手套（生产材料）只记采购金额、不进库存；五香粉（调料，单位换算不明确先拦下）。"""
     h = login("admin")
     spice = sku(client, h, "HB 五香粉（自用）", cat="干货", unit="箱", conv={"包": 20})
     body = {"kind": "purchase_receipt", "supplier": "HB Costco", "doc_no": "HB-COSTCO-1", "business_date": "2026-11-08", "payment_method": "personal",
             "paid_by": "老板", "total_amount": 88.5, "reason": "补 Costco 小票",
             "lines": [{"name": "插头", "item_type": "维修材料", "qty": 2, "unit_price": 9.5},
-                      {"name": "HB 一次性手套", "item_type": "生产用品", "qty": 3, "unit": "盒", "amount": 45,
-                       "new_sku": {"base_unit": "盒"}, "inventory": "post"},
+                      {"name": "HB 一次性手套", "item_type": "生产用品", "qty": 3, "unit": "盒", "amount": 45},
                       {"sku_id": spice, "item_type": "调料辅料", "qty": 6, "unit": "瓶", "amount": 24.5, "inventory": "post"}]}
     p = client.post("/api/backfill/preview", json=body, headers=h).json()["plan"]
     assert p["lines"][0]["mode"] == "doc_only" and p["lines"][0]["amount"] == 19 and not p["lines"][0]["deltas"]
-    assert "新建" in p["lines"][1]["sku_note"] and p["lines"][1]["deltas"][0]["qty"] == 3
+    assert p["lines"][1]["mode"] == "doc_only" and not p["lines"][1]["deltas"] and p["lines"][1]["item_type"] == "生产材料"
+    bad = client.post("/api/backfill/preview", json={**body, "lines": [{**body["lines"][1], "new_sku": {"base_unit": "盒"}, "inventory": "post"}]},
+                      headers=h).json()["plan"]
+    assert any("不进库存" in b for b in bad["lines"][0]["blockers"])  # 物资不能记库存
     assert any("换算不明确" in b for b in p["lines"][2]["blockers"])
     assert p["lines_sum"] == 88.5
     rec = mk(client, h, **{k: v for k, v in body.items() if k not in ("kind", "business_date", "reason")}, business_date="2026-11-08", reason="补 Costco 小票")
@@ -172,14 +174,13 @@ def test_costco_mixed_receipt_and_units(client, login):
     c = confirm(client, h, r["record"])
     assert c.status_code == 200, c.text
     out = c.json()["record"]
-    glove = next(s for s in M(client, h)["skus"] if s["name"] == "HB 一次性手套")
-    assert glove["category"] == "生产用品" and onhand(client, h, glove["id"]) == 3 and onhand(client, h, spice) == 0.3
-    assert out["lines"][1]["sku_id"] == glove["id"] and out["confirmed_by"]
+    assert not any(s["name"] == "HB 一次性手套" for s in M(client, h)["skus"])  # 物资不建库存商品
+    assert onhand(client, h, spice) == 0.3 and out["confirmed_by"]
     draft = mk(client, h, kind="expense", supplier="HB 自查", doc_no="HB-SELF-1", lines=[{"name": "x", "amount": 1}])
     assert not any(draft["code"] in x for x in client.get(f"/api/backfill/{draft['id']}", headers=h).json()["plan"]["dups"])  # 不把自己当重复
     # 再建一张同名商品的补录：复用，不重复建档
     p2 = client.post("/api/backfill/preview", json={**body, "doc_no": "HB-COSTCO-2", "total_amount": None,
-                                                    "lines": [{"name": "HB 一次性手套", "new_sku": {"base_unit": "盒"}, "qty": 1, "inventory": "post"}]}, headers=h).json()["plan"]
+                                                    "lines": [{"name": "HB 五香粉（自用）", "new_sku": {"base_unit": "箱"}, "qty": 1, "inventory": "post"}]}, headers=h).json()["plan"]
     assert "复用" in p2["lines"][0]["sku_note"]
 
 

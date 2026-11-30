@@ -2,15 +2,27 @@ import { useState } from 'react'
 import { patch } from '../lib/api'
 import { Empty, Modal, Segmented, errMsg, useToast } from '../components/ui'
 
-/** 库存分类（老板定的七类）；“未分类”只是兜底，点一下就能补。和后端 app/categories.py 保持一致。 */
-export const CATEGORIES = ['干货', '冻货', '原料肉', '原料菜', '生产用品', '公司用品', '生产机器']
+/** 库存分类：只有成本类货品进库存 —— 肉类 / 蔬菜 / 调料；“未分类”只是兜底。和后端 app/categories.py 保持一致。
+ *  包材、办公用品、机器设备不进库存，记在「场地与物资」（采购选日常开销）。 */
+export const CATEGORIES = ['肉类', '蔬菜', '调料']
 export const UNCAT = '未分类'
-export const FOOD = new Set(['干货', '冻货', '原料肉', '原料菜'])
+export const FOOD = new Set(CATEGORIES)
 
 const CAT_CLS: Record<string, string> = {
-  干货: 'bg-amber-100 text-amber-800', 冻货: 'bg-sky-100 text-sky-700', 原料肉: 'bg-rose-100 text-rose-700', 原料菜: 'bg-emerald-100 text-emerald-700',
-  生产用品: 'bg-violet-100 text-violet-700', 公司用品: 'bg-slate-200 text-slate-700', 生产机器: 'bg-zinc-700 text-white', [UNCAT]: 'border border-dashed border-slate-300 text-slate-500',
+  肉类: 'bg-rose-100 text-rose-700', 蔬菜: 'bg-emerald-100 text-emerald-700', 调料: 'bg-amber-100 text-amber-800',
+  [UNCAT]: 'border border-dashed border-slate-300 text-slate-500',
 }
+
+/** 采购单五类（和后端 PO_CATEGORIES 一致）。stock = 进库存、算成本。 */
+export const PO_CATS: { key: string; label: string; short: string; stock: boolean }[] = [
+  { key: 'cogs_meat', label: '肉类成本 COGS-Meat', short: '肉类成本', stock: true },
+  { key: 'cogs_vege', label: '蔬菜成本 COGS-Vege', short: '蔬菜成本', stock: true },
+  { key: 'cogs_seasoning', label: '调料成本 COGS-Seasoning', short: '调料成本', stock: true },
+  { key: 'transportation', label: '运输费 Transportation', short: '运输费', stock: false },
+  { key: 'daily_expense', label: '日常开销 Daily Expense', short: '日常开销', stock: false },
+]
+export const poCat = (k?: string) => PO_CATS.find((c) => c.key === k)
+export const ASSET_TYPES = ['场地建设', '设备', '生产材料', '机器', '办公用品']
 
 export function CatBadge({ c }: { c?: string }) {
   const v = c && CAT_CLS[c] ? c : UNCAT
@@ -33,10 +45,10 @@ export function CategoryChips({ counts, value, onChange }: { counts: Record<stri
   )
 }
 
-/** 七个分类按钮（手机上 4 列，点一下就保存）。 */
+/** 三个分类按钮（点一下就保存）。 */
 export function CategoryPicker({ value, onPick, disabled }: { value?: string; onPick: (c: string) => void; disabled?: boolean }) {
   return (
-    <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
+    <div className="grid grid-cols-3 gap-1.5">
       {CATEGORIES.map((c) => (
         <button key={c} type="button" disabled={disabled} aria-pressed={value === c} onClick={() => onPick(c)}
           className={`min-h-11 rounded-lg border px-1 text-sm ${value === c ? 'border-brand-600 bg-brand-600 font-semibold text-white' : 'border-slate-200 bg-white text-slate-700 active:bg-slate-50'}`}>{c}</button>
@@ -68,7 +80,7 @@ export function ClassifyDialog({ skus, onClose, onDone }: { skus: any[]; onClose
     <Modal open onClose={close} wide title="整理分类" footer={<button className="btn-primary" onClick={close}>完成{left ? `（还有 ${left} 个未分类）` : ''}</button>}>
       <div className="space-y-3">
         <Segmented items={[{ key: 'todo', label: `未分类 ${shown.size}` }, { key: 'all', label: `全部 ${skus.length}` }]} value={mode} onChange={setMode} />
-        <p className="text-xs text-slate-500">点一下就保存。旧数据是按品名自动归的类，看全部可以改掉归错的。食品类（干货、冻货、原料肉、原料菜）收货时要填 Lot。</p>
+        <p className="text-xs text-slate-500">点一下就保存。旧数据是按品名自动归的类，看全部可以改掉归错的。库存只有肉类、蔬菜、调料三类，收货时要填 Lot；包材、办公用品、机器设备不进库存，记在「场地与物资」。</p>
         {list.map((s) => (
           <div key={s.id} role="group" aria-label={s.name} className="rounded-lg border border-slate-200 p-3">
             <div className="mb-2 flex items-center gap-2"><span className="min-w-0 flex-1 truncate font-medium">{s.name}</span><CatBadge c={catOf(s)} /></div>

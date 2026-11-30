@@ -36,7 +36,10 @@ def _ensure_columns():
                           ("inventory_effect", "VARCHAR(24) NOT NULL DEFAULT 'issued'")],
             "purchase_orders": [("doc_type", "VARCHAR(16) NOT NULL DEFAULT 'invoice'"), ("exceptions", "JSON NOT NULL DEFAULT '[]'"),
                                 ("quick", "BOOLEAN NOT NULL DEFAULT 0"), ("purchase_date", "VARCHAR(10)"),
-                                ("payment_method", "VARCHAR(20) NOT NULL DEFAULT ''"), ("paid_by", "VARCHAR(100) NOT NULL DEFAULT ''")]}
+                                ("payment_method", "VARCHAR(20) NOT NULL DEFAULT ''"), ("paid_by", "VARCHAR(100) NOT NULL DEFAULT ''"),
+                                ("terms_days", "INTEGER"), ("invoice_date", "VARCHAR(10)"), ("due_date", "VARCHAR(10)"),
+                                ("paid_on", "VARCHAR(10)")],
+            "po_lines": [("asset_type", "VARCHAR(16) NOT NULL DEFAULT ''"), ("asset_note", "VARCHAR(300) NOT NULL DEFAULT ''")]}
     with engine.begin() as conn:
         for table, cols in adds.items():
             if not insp.has_table(table):
@@ -78,6 +81,8 @@ async def lifespan(_app):
     upgrade_brief()
     from .seed import upgrade_usage
     upgrade_usage()
+    from .seed import upgrade_redesign
+    upgrade_redesign()
     _load_org_mode()
     import asyncio
     import os

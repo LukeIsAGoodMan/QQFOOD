@@ -13,7 +13,8 @@ export const KIND_HINT: Record<string, string> = {
   sales_delivery: '已经送给客户的货。关联了订单 / 送货单且发货时已扣库存的，不能再扣。',
   expense: '费用（停车、维修人工等），只记金额，不管库存。',
 }
-const ITEM_TYPES = ['食品原料', '调料辅料', '包材', '生产用品', '维修材料', '设备', '成品', '费用']
+// 前三类可以记库存；其余只补单据（物资 / 费用不进库存）
+const ITEM_TYPES = ['食品原料', '调料', '成品', '生产材料', '场地建设', '设备', '机器', '办公用品', '运输费', '费用']
 const NO_STOCK = new Set(['purchase_order', 'expense'])
 
 export const blankLine = () => ({ name: '', item_type: '', sku_id: '', qty: '', unit: '', factor: '', amount: '', lot_code: '', inventory: 'doc_only', direction: '' })

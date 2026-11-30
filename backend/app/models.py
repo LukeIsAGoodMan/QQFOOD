@@ -560,7 +560,7 @@ class Requisition(Base):
     id: Mapped[str] = _id("rq")
     code: Mapped[str] = mapped_column(String(40), unique=True)
     title: Mapped[str] = mapped_column(String(300))
-    category: Mapped[str] = mapped_column(String(20), default="原料包材")  # 设备 耗材 原料包材
+    category: Mapped[str] = mapped_column(String(20), default="cogs_meat")  # 同采购单分类（categories.PO_CATEGORIES）
     status: Mapped[str] = mapped_column(String(16), default="open")  # open ordered closed cancelled
     current_version_id: Mapped[str | None] = mapped_column(String(32))
     owner_id: Mapped[str | None] = mapped_column(String(32))
@@ -605,7 +605,8 @@ class PurchaseOrder(Base):
     code: Mapped[str] = mapped_column(String(40), unique=True)
     supplier: Mapped[str] = mapped_column(String(200))
     supplier_contact_id: Mapped[str | None] = mapped_column(String(32))
-    category: Mapped[str] = mapped_column(String(20), default="原料包材")
+    # cogs_meat 肉类成本 | cogs_vege 蔬菜成本 | cogs_seasoning 调料成本（进库存）| transportation 运输费 | daily_expense 日常开销（不进库存）
+    category: Mapped[str] = mapped_column(String(20), default="cogs_meat")
     warehouse_id: Mapped[str | None] = mapped_column(ForeignKey("warehouses.id"), nullable=True)
     requisition_id: Mapped[str | None] = mapped_column(String(32))
     requisition_version_id: Mapped[str | None] = mapped_column(String(32))
@@ -629,6 +630,11 @@ class PurchaseOrder(Base):
     paid_by: Mapped[str] = mapped_column(String(100), default="")  # 个人垫付时谁付的（以后接报销）
     # none invoiced paid_pending reconciled
     payment_status: Mapped[str] = mapped_column(String(20), default="none")
+    # 账期：给供应商付款的时间。应付日 = 起算日（票据日期 / 购买日期 / 首次收货）+ 账期天数；due_date 有值时以它为准（人工指定）
+    terms_days: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 0 = 现结 / 货到付款
+    invoice_date: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    due_date: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    paid_on: Mapped[str | None] = mapped_column(String(10), nullable=True)
     reconcile: Mapped[dict] = mapped_column(JSON, default=dict)
     owner_id: Mapped[str | None] = mapped_column(String(32))
     version: Mapped[int] = mapped_column(Integer, default=1)
@@ -653,6 +659,9 @@ class POLine(Base):
     qty_received: Mapped[float] = mapped_column(Float, default=0)
     qty_rejected: Mapped[float] = mapped_column(Float, default=0)
     sort: Mapped[int] = mapped_column(Integer, default=0)
+    # 日常开销行的物资类型（场地与物资台账）：场地建设 / 设备 / 生产材料 / 机器 / 办公用品；空 = 待分类
+    asset_type: Mapped[str] = mapped_column(String(16), default="")
+    asset_note: Mapped[str] = mapped_column(String(300), default="")  # 放在哪、给谁用、状态
 
 
 class Receipt(Base):

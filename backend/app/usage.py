@@ -1,5 +1,10 @@
 """商品用途：转卖 / 自用（腌制、切配用料）。
 
+2026-11-29 起停用「双胞胎商品」：调料一个商品一份库存，发给客户 = 转卖，生产领料 = 自用，按怎么出去的自动区分。
+以前建过的「X（自用）」可以用「合并」并回「X」。下面的 twin / convert 只为旧数据保留，不再从界面和 ChatGPT 调用。
+
+（旧说明）
+
 同一种货两种用途都有（如五香粉：一部分卖给大统华，一部分腌肉用）时，建成两个关联商品：
 「五香粉」（转卖，挂大统华 Item#）和「五香粉（自用）」，库存分开记。
 - 买的时候：小票一行可以拆成“转卖多少 + 自用多少”；
@@ -19,11 +24,7 @@ SUFFIX = "（自用）"
 
 
 def default_usage(category: str) -> str:
-    if category in ("原料肉", "原料菜"):
-        return "production"
-    if category in ("干货", "冻货"):
-        return "resale"
-    return ""
+    return ""  # 不再按分类预设用途：用途由出库方式决定（发货 = 转卖，生产领料 = 自用）
 
 
 def normalize(v) -> str | None:
@@ -67,6 +68,8 @@ def twin(db: Session, u: User, sku: Sku, create: bool = True) -> Sku | None:
 def convert(db: Session, u: User, sku: Sku, wh_id: str, lot_id: str | None, qty: float, reason: str = "") -> dict:
     """把一部分库存转成另一种用途（转卖 ↔ 自用）。只能转可用的实物。"""
     from .routers.inventory import assert_usable, balance, begin_posting, reserved_on, txn
+    raise HTTPException(410, "「转用途」已停用：同一种调料只用一个商品、一份库存，发货算转卖、生产领料算自用，不用再转。"
+                             "以前分开建的「…（自用）」可在商品页「合并」回去")
     if qty <= 0:
         raise HTTPException(400, "数量需大于 0")
     have = balance(db, sku.id, wh_id, "on_hand", lot_id) - reserved_on(db, sku.id, wh_id, lot_id)

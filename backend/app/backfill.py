@@ -39,18 +39,23 @@ NO_STOCK_REASON = {"purchase_order": "采购单只是订货，不能增加库存
                    "expense": "费用不管库存"}
 
 # 明细物品类型 → 默认分类 / 用途 / 是否管库存
+# 2026-11-29：库存只管 肉类 / 蔬菜 / 调料（成本类货品）；包材、设备、机器、办公用品、维修材料记在「场地与物资」，运输费、费用只记钱
 ITEM_TYPES = {
-    "食品原料": {"category": None, "usage": "production", "track": True},
-    "调料辅料": {"category": "干货", "usage": "production", "track": True},
-    "包材": {"category": "生产用品", "usage": "", "track": True},
-    "生产用品": {"category": "生产用品", "usage": "", "track": True},
-    "维修材料": {"category": "公司用品", "usage": "", "track": False},
-    "设备": {"category": "生产机器", "usage": "", "track": False},
-    "成品": {"category": None, "usage": "resale", "track": True},
+    "食品原料": {"category": None, "usage": "", "track": True},      # 肉 / 菜：按品名猜分类
+    "调料": {"category": "调料", "usage": "", "track": True},        # 转卖和自己腌肉用的都是同一份库存
+    "成品": {"category": None, "usage": "", "track": True},
+    "生产材料": {"category": None, "usage": "", "track": False},     # 包材、手套、标签…
+    "场地建设": {"category": None, "usage": "", "track": False},     # 维修材料、装修
+    "设备": {"category": None, "usage": "", "track": False},
+    "机器": {"category": None, "usage": "", "track": False},
+    "办公用品": {"category": None, "usage": "", "track": False},
+    "运输费": {"category": None, "usage": "", "track": False},
     "费用": {"category": None, "usage": "", "track": False},
 }
-ITEM_SYN = {"原料": "食品原料", "食品": "食品原料", "调料": "调料辅料", "辅料": "调料辅料", "调料/辅料": "调料辅料", "spice": "调料辅料",
-            "包装": "包材", "packaging": "包材", "维修": "维修材料", "equipment": "设备", "机器": "设备", "expense": "费用"}
+ITEM_SYN = {"原料": "食品原料", "食品": "食品原料", "肉": "食品原料", "菜": "食品原料", "调料辅料": "调料", "辅料": "调料", "调料/辅料": "调料",
+            "spice": "调料", "seasoning": "调料", "包材": "生产材料", "包装": "生产材料", "packaging": "生产材料", "生产用品": "生产材料",
+            "维修材料": "场地建设", "维修": "场地建设", "equipment": "设备", "生产机器": "机器", "machine": "机器", "公司用品": "办公用品",
+            "office": "办公用品", "运费": "运输费", "transportation": "运输费", "freight": "运输费", "expense": "费用"}
 
 GOODS_STATUS = {"arrived": "已到货", "in_transit": "在途 / 未到货"}
 PAY = {"company_card": "公司卡", "cash": "现金", "personal": "个人垫付", "check": "支票", "transfer": "转账", "other": "其他", "": ""}
@@ -220,7 +225,10 @@ def clean_lines(db, kind: str, lines: list, old_lines: list | None = None) -> li
         if not r["name"]:
             raise HTTPException(400, f"第 {i + 1} 行缺品名")
         cat = r.get("category")
-        if cat:
+        tracked = ITEM_TYPES.get(r["item_type"], {}).get("track", True)
+        if not tracked:
+            r["category"] = ""  # 不进库存的东西没有库存分类
+        elif cat:
             c = norm_category(cat, r["name"])
             if c is None:
                 raise HTTPException(400, f"第 {i + 1} 行分类「{cat}」不认识")
@@ -228,7 +236,7 @@ def clean_lines(db, kind: str, lines: list, old_lines: list | None = None) -> li
         else:
             preset = ITEM_TYPES.get(r["item_type"], {}).get("category")
             r["category"] = sku.category if sku else (preset or guess_category(r["name"]) or UNCATEGORIZED)
-        if r.get("new_sku") and not sku:
+        if r.get("new_sku") and not sku and tracked:  # 不进库存的东西不建商品
             ns = r["new_sku"] if isinstance(r["new_sku"], dict) else {}
             r["new_sku"] = {"name": str(ns.get("name") or r["name"]).strip(), "category": norm_category(ns.get("category") or r["category"], r["name"]) or r["category"],
                             "base_unit": unit_norm(ns.get("base_unit") or r.get("unit") or "箱"),
@@ -503,8 +511,8 @@ def plan(db, rec: HistoricalBackfill | None, h: dict, lines: list, negative_reas
             k, d = h["kind"], l.get("direction")
             if DIRECTION.get(k) is None:
                 res["blockers"].append(NO_STOCK_REASON[k])
-            if l.get("item_type") == "费用":
-                res["blockers"].append("费用不管库存，请选「只补单据」")
+            if not ITEM_TYPES.get(l.get("item_type") or "", {}).get("track", True):
+                res["blockers"].append(f"「{l.get('item_type')}」不进库存（记在场地与物资 / 费用），请选「只补单据」")
             if not sku and not l.get("new_sku"):
                 res["blockers"].append("没对上商品：选一个已有商品，或新建商品，才能记库存")
             if not l.get("qty"):

@@ -6,6 +6,7 @@ import { ChecklistModule } from './checklist'
 import { EvidenceModule, FormModule, IngestModule, KanbanModule, MetricModule, TableModule, TextModule, TimelineModule, type ModProps } from './basic'
 import { LotsModule, StockModule, TraceModule, TransfersModule } from './inventory'
 import { PurchasingModule, RequisitionsModule } from './purchasing'
+import { AssetsModule, PayablesModule } from './payables'
 import { BoxesModule, OrdersModule } from './orders'
 import { ProductionPlanModule } from './production'
 import { BriefModule } from './brief'
@@ -27,6 +28,8 @@ export const MODULES: Record<string, Def> = {
   lots: { label: '批次隔离与放行', group: '业务（专用）', description: '质量状态、电子签名、标签打印', Render: LotsModule, defaults: () => ({}) },
   production: { label: '切配生产', group: '业务（专用）', description: '备料计划（出成率+箱规）、生产完工（投料、逐箱称重、损耗）、配方与规格', Render: ProductionPlanModule, defaults: () => ({}) },
   purchasing: { label: '采购单与收货', group: '业务（专用）', description: '审批、下单、按行收货入账、发票与付款核对', Render: PurchasingModule, defaults: () => ({}) },
+  payables: { label: '应付账款（账期）', group: '业务（专用）', description: '按账期算应付日：逾期、7 天内到期、以后到期；供应商默认账期', Render: PayablesModule, defaults: () => ({}) },
+  assets: { label: '场地与物资', group: '业务（专用）', description: '日常开销买的东西：场地建设、设备、生产材料、机器、办公用品（不进库存）', Render: AssetsModule, defaults: () => ({}) },
   requisitions: { label: '需求与报价对比', group: '业务（专用）', description: '需求版本（余量）、报价对比、生成采购单', Render: RequisitionsModule, defaults: () => ({}) },
   orders: { label: '客户订单与发货', group: '业务（专用）', description: 'PO 录入、配对 SKU、拣货/扫箱发货、签收与拒收', Render: OrdersModule, defaults: () => ({}) },
   boxes: { label: '称重打标签', group: '业务（专用）', description: '每箱称重、打印标签（磅+箱）', Render: BoxesModule, defaults: () => ({}) },
