@@ -259,6 +259,7 @@ class Sku(Base):
     # 同一种货两种用途都有时建成两个商品互相关联（twin_id），如「五香粉」与「五香粉（自用）」。
     usage: Mapped[str] = mapped_column(String(16), default="")
     twin_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    lead_days: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 订货提前几天（下单到货要多久）；空 = 用日历默认
 
 
 class SafetyStock(Base):
@@ -904,3 +905,21 @@ class HistoricalBackfill(Base):
     @property
     def title(self) -> str:
         return f"{self.code} {self.supplier or self.doc_no or ''}".strip()
+
+
+# ---------- 日历：排生产 ----------
+class ProductionSchedule(Base):
+    """排生产：哪天做哪个产品、做多少（可关联客户订单）。只是计划，不动库存；实际生产仍在「切配生产」里记。"""
+    __tablename__ = "production_schedules"
+    id: Mapped[str] = _id("ps")
+    day: Mapped[str] = mapped_column(String(10), index=True)
+    sku_id: Mapped[str] = mapped_column(ForeignKey("skus.id"))
+    qty: Mapped[float] = mapped_column(Float)  # 产品基本单位（如 磅）
+    order_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    note: Mapped[str] = mapped_column(String(500), default="")
+    status: Mapped[str] = mapped_column(String(16), default="planned")  # planned 已排 | done 已完成 | cancelled 取消
+    batch_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_by: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = TS()
+    updated_at: Mapped[datetime] = TS()

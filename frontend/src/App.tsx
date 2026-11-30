@@ -11,6 +11,7 @@ import { Notebook } from './screens/Notebook'
 import { Ingest } from './screens/Ingest'
 import { Audit, Me, Schema, Users } from './screens/Admin'
 import { UploadByLink } from './screens/Agent'
+import { CalendarScreen } from './screens/Calendar'
 import { BackfillDetail, BackfillList } from './screens/Backfill'
 
 function Routed() {
@@ -33,6 +34,7 @@ function Routed() {
         <Route path="/evidence-review" element={<EvidenceReview />} />
         <Route path="/notebook" element={<Notebook />} />
         <Route path="/ingest" element={<Ingest />} />
+        <Route path="/calendar" element={<CalendarScreen />} />
         <Route path="/backfill" element={<BackfillList />} />
         <Route path="/backfill/:id" element={<BackfillDetail />} />
         <Route path="/quality" element={<PageByName match="质量" />} />
