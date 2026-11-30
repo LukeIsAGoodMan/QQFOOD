@@ -11,6 +11,8 @@ const TONE: Record<string, string> = { bad: 'text-red-700 bg-red-50 ring-red-200
 function line(key: string, it: any): string {
   switch (key) {
     case 'orders_due': case 'orders_late': return `${it.required_date || ''} · ${it.po}${it.site ? ` · ${it.site}` : ''} · ${it.status}`
+    case 'need_po': return `${it.code} · ${it.po_kind}${it.po !== 'PO 待补' ? `（${it.po}）` : ''}${it.site ? ` · ${it.site}` : ''} · 交货 ${it.required_date || '—'}`
+    case 'short_big': return `${it.po}${it.site ? ` · ${it.site}` : ''} · ${it.line} 少 ${Math.abs(it.pct)}%（还差 ${it.remaining} ${it.unit}）`
     case 'batches': return `${it.code} · ${it.source || ''}（${it.rows} 行）`
     case 'low_stock': return `${it.sku} @ ${it.warehouse}：可用 ${it.available} ${it.unit}（安全 ${it.safety}）`
     case 'expiring': return `${it.sku} · Lot ${it.lot} · ${it.expired ? '已过期' : '到期'} ${it.expiry} · ${it.qty}`

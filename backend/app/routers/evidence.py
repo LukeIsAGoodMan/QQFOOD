@@ -311,10 +311,22 @@ def serve_file(vid: str, u: str, e: int, s: str, download: bool = False, db: Ses
     if not can_read_evidence(user, ev.sensitivity):  # re-check: revocation applies to signed links too
         raise HTTPException(403, "无权访问")
     path = UPLOAD_DIR / ver.storage_key
+    if not path.exists():
+        raise HTTPException(404, "原件文件找不到（可能数据被清空过）")
     disp = "attachment" if download or ver.mime not in PREVIEWABLE else "inline"
     mt = ver.mime + ("; charset=utf-8" if ver.mime.startswith("text/") else "")
     return FileResponse(path, media_type=mt, filename=ver.filename, content_disposition_type=disp,
                         headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/evidence/versions/{vid}/url")
+def fresh_url(vid: str, u: User = Depends(current_user), db: Session = Depends(get_db)):
+    """图片链接过期了（页面开着放久了）→ 换一个新链接。"""
+    ver = get_or_404(db, EvidenceVersion, vid, "证据不存在")
+    ev = db.get(Evidence, ver.evidence_id)
+    if not can_read_evidence(u, ev.sensitivity):
+        raise HTTPException(403, "无权访问")
+    return {"url": sign_file(ver.id, u.id)}
 
 
 @router.get("/evidence-pending")

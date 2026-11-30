@@ -16,10 +16,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from ..categories import COGS
+from ..categories import COGS, SEGMENTS, segment_of
 from ..core import audit, current_user, require
 from ..db import get_db
-from ..models import (AppSetting, POLine, ProductionBatch, PurchaseOrder, Receipt, SalesOrder, Shipment, SOLine, Sku, User)
+from ..models import (AppSetting, POLine, ProductionBatch, PurchaseOrder, Receipt, SalesOrder, Shipment, SOLine, Sku, Transfer, TransferLine, User,
+                      Warehouse)
 from . import labor as lab
 
 router = APIRouter(prefix="/api/finance", tags=["finance"])
@@ -141,8 +142,8 @@ def profit(db: Session, start: date, end: date) -> dict:
                 continue
             q = max(x.get("qty", 0) - x.get("rejected", 0), 0)
             amt = q * l.price
-            revenue += amt
             if not l.sku_id:
+                revenue += amt
                 unmatched += amt
                 continue
             base = q * (l.factor or 1)
@@ -151,19 +152,23 @@ def profit(db: Session, start: date, end: date) -> dict:
             p["qty"] += base
             p["revenue"] += amt
             p["cost"] += base * uc
-    products, cogs = [], 0.0
+    products, transit, cogs = [], [], 0.0
     for sid, p in prod.items():
         s = skus.get(sid)
         uc, basis = cost.unit(sid)
         gp = p["revenue"] - p["cost"]
         m = 100 * gp / p["revenue"] if p["revenue"] else None
-        cogs += p["cost"]
-        products.append({"sku_id": sid, "sku": s.name if s else "?", "category": s.category if s else "", "unit": s.base_unit if s else "",
+        seg = segment_of(s)
+        if seg == "597":  # 597 自营：进主利润表
+            cogs += p["cost"]
+            revenue += p["revenue"]
+        (products if seg == "597" else transit).append({"sku_id": sid, "segment": seg, "sku": s.name if s else "?", "category": s.category if s else "", "unit": s.base_unit if s else "",
                          "qty": round(p["qty"], 2), "revenue": round(p["revenue"], 2), "cost": round(p["cost"], 2), "profit": round(gp, 2),
                          "margin_pct": round(m, 1) if m is not None else None, "unit_price": round(p["revenue"] / p["qty"], 4) if p["qty"] else None,
                          "unit_cost": round(uc, 4), "unit_profit": round(gp / p["qty"], 4) if p["qty"] else None, "basis": basis,
                          "basis_label": BASIS[basis], "review_price": m is not None and m < cfg["margin_alert_pct"]})
     products.sort(key=lambda x: -x["profit"])
+    transit.sort(key=lambda x: -x["revenue"])
     # 费用
     exp = defaultdict(float)
     capital = defaultdict(float)
@@ -208,11 +213,49 @@ def profit(db: Session, start: date, end: date) -> dict:
         "capital": [{"type": t, "amount": rnd(capital.get(t, 0))} for t in ("场地建设", "设备", "机器")], "capital_total": rnd(cap_total),
         "capital_items": sorted(cap_items, key=lambda x: x["date"]), "profit_after_capital": rnd(op - cap_total),
         "labor": {"hours": labor["total"]["hours"], "cost": labor["total"]["cost"], "ot": labor["total"]["ot"], "dt": labor["total"]["dt"]},
-        "products": products, "unmatched_revenue": rnd(unmatched),
+        "products": products, "unmatched_revenue": rnd(unmatched), "transit": transit_section(db, start, end, transit),
         "no_cost": {"count": len([x for x in products if x["basis"] == "none"]), "revenue": rnd(sum(x["revenue"] for x in products if x["basis"] == "none"))}, "purchases_into_stock": rnd(buy_in),
         "shipped_unsigned": {"count": len(unsigned), "amount": rnd(sum(x["amount"] for x in unsigned)), "items": unsigned[:50]},
         "settings": cfg,
     }
+
+
+def transit_section(db: Session, start: date, end: date, items: list[dict]) -> dict:
+    """转运代销（干柜干货、冻货、Vatee 相关）：单独记，不进 597 利润表、不分摊人工和费用。
+    卖出去的：收入、已知成本（多半没有进价 = 0）；另外列这段时间转进 / 转出的数量（按对方地点）。"""
+    whs = {w.id: w for w in db.query(Warehouse)}
+    skus = {s.id: s for s in db.query(Sku)}
+    moves = defaultdict(lambda: {"in": defaultdict(float), "out": defaultdict(float), "assets": 0, "transfers": set()})
+    for t in db.query(Transfer).filter(Transfer.status != "cancelled"):
+        d = local_day(t.created_at)
+        if not d or not start <= d <= end:
+            continue
+        src, dst = whs.get(t.from_wh), whs.get(t.to_wh)
+        if src and not src.tracked:
+            m, way = moves[src.name], "in"
+        elif dst and not dst.tracked:
+            m, way = moves[dst.name], "out"
+        else:
+            continue  # 自己的仓库之间调拨，不算
+        hit = False
+        for l in db.query(TransferLine).filter_by(transfer_id=t.id):
+            if segment_of(skus.get(l.sku_id)) != "transit":
+                continue  # 597 自营的货（如多伦多来的香料）照常进库存，不列在这里
+            m[way][l.sku_id] += l.qty_shipped if way == "out" else (l.qty_shipped or l.qty_requested)
+            hit = True
+        if t.assets:
+            m["assets"] += len(t.assets)
+            hit = True
+        if hit:
+            m["transfers"].add(t.code)
+    fmt = lambda dd: [{"sku_id": k, "sku": skus[k].name if k in skus else "?", "unit": skus[k].base_unit if k in skus else "", "qty": round(v, 2)}  # noqa: E731
+                      for k, v in sorted(dd.items(), key=lambda x: -x[1]) if v > 1e-9]
+    rev = sum(x["revenue"] for x in items)
+    cst = sum(x["cost"] for x in items)
+    return {"label": SEGMENTS["transit"], "revenue": round(rev, 2), "cost": round(cst, 2), "gross": round(rev - cst, 2), "products": items,
+            "no_cost_revenue": round(sum(x["revenue"] for x in items if x["basis"] == "none"), 2),
+            "moves": [{"partner": k, "in": fmt(v["in"]), "out": fmt(v["out"]), "assets": v["assets"], "transfers": sorted(v["transfers"])}
+                      for k, v in sorted(moves.items()) if v["transfers"]]}
 
 
 def _range(start, end):
@@ -242,7 +285,7 @@ def trend(months: int = 6, u: User = Depends(current_user), db: Session = Depend
         s = date(y, m, 1)
         e = (date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1))
         p = profit(db, s, min(e, t))
-        out.append({"month": f"{y}-{m:02d}", "revenue": p["revenue"], "cogs": p["cogs"], "labor": p["labor"]["cost"], "opex": p["opex"],
+        out.append({"month": f"{y}-{m:02d}", "transit_revenue": p["transit"]["revenue"], "revenue": p["revenue"], "cogs": p["cogs"], "labor": p["labor"]["cost"], "opex": p["opex"],
                     "operating_profit": p["operating_profit"], "capital_total": p["capital_total"]})
         y, m = (y - 1, 12) if m == 1 else (y, m - 1)
     return list(reversed(out))

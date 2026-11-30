@@ -334,9 +334,14 @@ export function OrderDetail({ id, onClose, onChanged }: { id: string; onClose: (
     try { await patch(`/api/orders/${id}`, { version: so.version, required_date: v }); reload() } catch (e) { toast(errMsg(e), 'err') }
   }
   const fillPo = async () => {
-    const v = prompt('大统华 PO 号（PO 原件发给 ChatGPT 录入时，会自动补 Item# 与单价）')
+    const v = prompt('大统华正式 PO 号（PO 原件发给 ChatGPT 录入时，会自动补 Item# 与单价）', so.po_no || '')
     if (!v?.trim()) return
-    try { await patch(`/api/orders/${id}`, { version: so.version, po_no: v.trim() }); reload() } catch (e) { toast(errMsg(e), 'err') }
+    try { await patch(`/api/orders/${id}`, { version: so.version, po_no: v.trim(), po_kind: 'formal' }); reload() } catch (e) { toast(errMsg(e), 'err') }
+  }
+  const waivePo = async () => {
+    const r = prompt('为什么不用补正式 PO？（会留例外记录）')
+    if (!r?.trim()) return
+    try { await patch(`/api/orders/${id}`, { version: so.version, po_kind: 'waived', po_kind_reason: r.trim() }); reload() } catch (e) { toast(errMsg(e), 'err') }
   }
   const openish = ['confirmed', 'partial'].includes(so.status)
   const hasBalance = so.lines.some((l: any) => l.remaining > 1e-9 || l.balance_status)
@@ -361,7 +366,9 @@ export function OrderDetail({ id, onClose, onChanged }: { id: string; onClose: (
           <dt>客户</dt><dd>{so.customer}{so.vendor_no && <span className="text-xs text-slate-400"> · 供应商号 {so.vendor_no}</span>}</dd>
           <dt>送货点</dt><dd>{so.site || <span className="text-amber-700">未指定</span>}</dd>
           <dt>交货</dt><dd className={so.overdue ? 'font-semibold text-red-600' : ''}>{so.required_date || '未定'} {so.can.manage && openish && <button className="btn-ghost btn-sm text-brand-700" onClick={changeDate}>修改</button>}</dd>
-          <dt>PO</dt><dd>{so.po_no ? <span className="font-mono">{so.po_no}</span> : <span className="text-amber-700">待补（先送货的单）</span>} {so.can.manage && !so.po_no && <button className="btn-ghost btn-sm text-brand-700" onClick={fillPo}>补 PO 号</button>}</dd>
+          <dt>PO</dt><dd>{so.po_no ? <span className="font-mono">{so.po_no}</span> : <span className="text-amber-700">没有 PO 号</span>} <Badge color={so.needs_po ? 'yellow' : so.po_kind === 'waived' ? 'gray' : 'green'}>{so.po_kind_label}</Badge>
+            {so.needs_po && <div className="mt-1 rounded bg-amber-50 p-2 text-xs text-amber-900">要找大统华补正式 PO（{so.po_kind === 'none' ? '急单没有 PO' : '手写 PO'}）。补到后填上 PO 号，提醒就会消失。
+              {so.can.manage && <span className="mt-1 flex gap-2"><button className="btn-secondary btn-sm" onClick={fillPo}>填正式 PO 号</button><button className="btn-ghost btn-sm" onClick={waivePo}>不用补</button></span>}</div>}</dd>
           <dt>下单</dt><dd>{so.po_date || '—'}{so.category && ` · ${so.category}`} · {so.code}</dd>
           <dt>金额</dt><dd><b>{money(so.total)}</b></dd>
           {so.note && <><dt>备注</dt><dd className="whitespace-pre-wrap">{so.note}</dd></>}
@@ -384,6 +391,11 @@ export function OrderDetail({ id, onClose, onChanged }: { id: string; onClose: (
                   <div key={k} className="rounded bg-slate-50 py-1"><div className="text-slate-400">{k}</div><div className={`font-semibold ${k === '还欠' && v > 0 ? 'text-amber-700' : ''}`}>{num(v)}</div></div>
                 ))}
               </div>
+              {l.variance?.level && l.variance.level !== 'exact' && <div className="mt-1 text-xs">
+                {l.variance.level === 'ok' && <Badge color="gray">{l.variance.pct > 0 ? '多' : '少'} {Math.abs(l.variance.pct)}%：在允许范围内，一般没关系</Badge>}
+                {l.variance.level === 'big_short' && <Badge color="yellow">少 {Math.abs(l.variance.pct)}%：差得多，一般第二天补送</Badge>}
+                {l.variance.level === 'big_over' && <Badge color="yellow">多 {l.variance.pct}%：超出允许范围</Badge>}
+              </div>}
               {(l.qty_rejected > 0 || l.balance_status) && <div className="mt-1 flex flex-wrap gap-1.5 text-xs">
                 {l.qty_rejected > 0 && <Badge color="red">拒收 {num(l.qty_rejected)}</Badge>}
                 {l.balance_status && <Badge color={l.balance_status === 'backordered' ? 'yellow' : 'gray'}>余额：{l.balance_label}{l.qty_closed > 0 && ` ${num(l.qty_closed)}`}</Badge>}
@@ -529,7 +541,7 @@ function NewOrder({ onClose, onCreated }: { onClose: () => void; onCreated: (id:
   const toast = useToast()
   const custs = useLoad(() => get('/api/orders/customers'), [])
   const master = useLoad(() => get('/api/inv/master'), [])
-  const [f, setF] = useState<any>({ customer_id: '', site_id: '', po_no: '', po_date: '', required_date: '', category: '' })
+  const [f, setF] = useState<any>({ customer_id: '', site_id: '', po_no: '', po_kind: '', po_date: '', required_date: '', category: '' })
   const [lines, setLines] = useState<any[]>([{ item_no: '', description: '', unit: '箱', qty: '', price: '', sku_id: '' }])
   useEffect(() => { if (custs.data?.length && !f.customer_id) setF((x: any) => ({ ...x, customer_id: custs.data[0].id, site_id: custs.data[0].sites[0]?.id || '' })) }, [custs.data, f.customer_id])
   const cust = (custs.data || []).find((c: any) => c.id === f.customer_id)
@@ -548,6 +560,8 @@ function NewOrder({ onClose, onCreated }: { onClose: () => void; onCreated: (id:
         <Field label="客户"><select className="input" value={f.customer_id} onChange={(e) => setF({ ...f, customer_id: e.target.value })}>{(custs.data || []).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
         <Field label="送货点"><select className="input" value={f.site_id} onChange={(e) => setF({ ...f, site_id: e.target.value })}><option value="">—</option>{(cust?.sites || []).map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
         <Field label="PO 号（还没有可空着，之后补）"><input className="input" value={f.po_no} onChange={(e) => setF({ ...f, po_no: e.target.value })} /></Field>
+        <Field label="PO 情况"><select className="input" value={f.po_kind} onChange={(e) => setF({ ...f, po_kind: e.target.value })}>
+          <option value="">按 PO 号自动判断</option><option value="formal">正式 PO</option><option value="handwritten">手写 PO（之后要补正式的）</option><option value="none">没有 PO（急单，之后要补）</option></select></Field>
         <Field label="下单日期"><input className="input" type="date" value={f.po_date} onChange={(e) => setF({ ...f, po_date: e.target.value })} /></Field>
         <Field label="要求交货"><input className="input" type="date" value={f.required_date} onChange={(e) => setF({ ...f, required_date: e.target.value })} /></Field>
         <Field label="类别"><input className="input" placeholder="General / Freezer / 中央厨房" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} /></Field>
@@ -604,6 +618,8 @@ export function OrdersModule({ preview }: ModProps) {
               {o.overdue && <Badge color="red"><AlertTriangle size={10} />过交期</Badge>}
               {o.due_soon && <Badge color="yellow">今明要交</Badge>}
               {o.unmapped > 0 && <Badge color="yellow">未配对 {o.unmapped}</Badge>}
+              {o.needs_po && <Badge color="yellow">待补 PO</Badge>}
+              {o.big_variance && <Badge color="yellow">数量差得多</Badge>}
               {o.source.startsWith('agent') && <Badge color="purple">AI 录入</Badge>}
               <span className="ml-auto font-semibold">{money(o.total)}</span>
             </div>

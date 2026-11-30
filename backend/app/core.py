@@ -184,7 +184,7 @@ def current_user(authorization: str = Header(default=""), db: Session = Depends(
 
 
 # ---- short-lived signed file URLs (img/iframe can't send headers) ----
-def sign_file(version_id: str, user_id: str, ttl: int = 300) -> str:
+def sign_file(version_id: str, user_id: str, ttl: int = 6 * 3600) -> str:  # 6 小时：手机隔天恢复页面时前端会自动换新链接
     exp = int(time.time()) + ttl
     msg = f"{version_id}.{user_id}.{exp}".encode()
     sig = base64.urlsafe_b64encode(hmac.new(FILE_SIGN_KEY, msg, hashlib.sha256).digest()).decode().rstrip("=")

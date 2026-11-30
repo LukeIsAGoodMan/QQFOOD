@@ -22,12 +22,13 @@ def _ensure_columns():
             "warehouses": [("tracked", "BOOLEAN NOT NULL DEFAULT 1"), ("active", "BOOLEAN NOT NULL DEFAULT 1")],
             "skus": [("catch_weight", "BOOLEAN NOT NULL DEFAULT 0"), ("purchase_pack", "FLOAT"), ("ship_pack", "FLOAT"),
                      ("active", "BOOLEAN NOT NULL DEFAULT 1"), ("merged_into", "VARCHAR(32)"),
-                     ("usage", "VARCHAR(16) NOT NULL DEFAULT ''"), ("twin_id", "VARCHAR(32)"), ("lead_days", "INTEGER"), ("std_cost", "FLOAT")],
+                     ("usage", "VARCHAR(16) NOT NULL DEFAULT ''"), ("twin_id", "VARCHAR(32)"), ("lead_days", "INTEGER"), ("std_cost", "FLOAT"), ("segment", "VARCHAR(16) NOT NULL DEFAULT ''")],
             "production_batches": [("order_id", "VARCHAR(32)"), ("consumed_qty", "FLOAT"), ("loss_qty", "FLOAT"), ("yield_pct", "FLOAT"),
                                    ("expected_yield_pct", "FLOAT"), ("loss_reason", "VARCHAR(300) NOT NULL DEFAULT ''"),
                                    ("boxes", "INTEGER NOT NULL DEFAULT 0")],
             "customers": [("accounting_name", "VARCHAR(200) NOT NULL DEFAULT ''")],
             "inventory_postings": [("effective_at", "VARCHAR(10)")],
+            "sales_orders": [("po_kind", "VARCHAR(16) NOT NULL DEFAULT ''")],
             "so_lines": [("qty_closed", "FLOAT NOT NULL DEFAULT 0"), ("balance_status", "VARCHAR(30) NOT NULL DEFAULT ''"),
                          ("balance_reason", "VARCHAR(500) NOT NULL DEFAULT ''"), ("balance_ref", "VARCHAR(300) NOT NULL DEFAULT ''"),
                          ("balance_by", "VARCHAR(32)"), ("balance_at", "DATETIME")],
@@ -39,6 +40,7 @@ def _ensure_columns():
                                 ("payment_method", "VARCHAR(20) NOT NULL DEFAULT ''"), ("paid_by", "VARCHAR(100) NOT NULL DEFAULT ''"),
                                 ("terms_days", "INTEGER"), ("invoice_date", "VARCHAR(10)"), ("due_date", "VARCHAR(10)"),
                                 ("paid_on", "VARCHAR(10)")],
+            "transfers": [("assets", "JSON NOT NULL DEFAULT '[]'")],
             "po_lines": [("asset_type", "VARCHAR(16) NOT NULL DEFAULT ''"), ("asset_note", "VARCHAR(300) NOT NULL DEFAULT ''")]}
     with engine.begin() as conn:
         for table, cols in adds.items():
@@ -83,6 +85,8 @@ async def lifespan(_app):
     upgrade_usage()
     from .seed import upgrade_redesign
     upgrade_redesign()
+    from .seed import upgrade_locations
+    upgrade_locations()
     _load_org_mode()
     import asyncio
     import os

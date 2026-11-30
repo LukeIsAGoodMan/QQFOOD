@@ -41,6 +41,16 @@ def build(db: Session, u: User) -> dict:
                if any(ff.owes(l) and l.balance_status != "backordered" for l in db.query(SOLine).filter_by(order_id=o.id))]
     due = [so_row(o) for o in open_so if o.required_date in (today, tomorrow)]
     late = [so_row(o) for o in open_so if o.required_date and o.required_date < today]
+    from .routers.orders import PO_KIND, po_kind_of, tolerance_pct, variance
+    need_po = [{**so_row(o), "po_kind": PO_KIND[po_kind_of(o)]} for o in db.query(SalesOrder).filter(SalesOrder.status != "cancelled").order_by(SalesOrder.created_at)
+               if po_kind_of(o) in ("handwritten", "none")]
+    tol = tolerance_pct(db)
+    big_var = []
+    for o in open_so:
+        for l in db.query(SOLine).filter_by(order_id=o.id):
+            v = variance(l, tol)
+            if v["level"] == "big_short" and not l.balance_status:
+                big_var.append({**so_row(o), "line": l.description, "pct": v["pct"], "remaining": round(ff.line_remaining(l), 2), "unit": l.order_unit})
     po_late = [{"code": p.code, "supplier": p.supplier, "expected_date": p.expected_date, "link": f"/purchasing?po={p.id}"}
                for p in db.query(PurchaseOrder).filter(PurchaseOrder.status.in_(OPEN_PO)) if p.expected_date and p.expected_date < today]
     low = [{"sku": r["sku_name"], "warehouse": r["warehouse"], "available": r["available"], "safety": r["safety_stock"], "unit": r["unit"],
@@ -64,6 +74,8 @@ def build(db: Session, u: User) -> dict:
     sections = [
         {"key": "orders_due", "title": "今天 / 明天要交的单", "tone": "warn", "items": due},
         {"key": "orders_late", "title": "过了交货日、还有没处理的剩余", "tone": "bad", "items": late},
+        {"key": "need_po", "title": "要找大统华补正式 PO（手写单 / 没有 PO 的急单）", "tone": "warn", "items": need_po},
+        {"key": "short_big", "title": f"少送超过 {tol:g}%（一般第二天补送）", "tone": "warn", "items": big_var},
         {"key": "batches", "title": "ChatGPT 提交、等你确认", "tone": "warn", "items": pend},
         {"key": "low_stock", "title": "低于安全库存", "tone": "bad", "items": low},
         {"key": "expiring", "title": "14 天内到期的 Lot", "tone": "warn", "items": exp},
@@ -81,6 +93,7 @@ def build(db: Session, u: User) -> dict:
 def headline(sections) -> str:
     c = {s["key"]: s["count"] for s in sections}
     parts = [f"{c['orders_due']} 张单今明要交" if c["orders_due"] else "", f"{c['orders_late']} 张单逾期" if c["orders_late"] else "",
+             f"{c['need_po']} 张单要补 PO" if c.get("need_po") else "", f"{c['short_big']} 行少送较多" if c.get("short_big") else "",
              f"{c['batches']} 批待确认" if c["batches"] else "", f"{c['low_stock']} 项低库存" if c["low_stock"] else "",
              f"{c['expiring']} 个 Lot 临期" if c["expiring"] else "", f"{c['missing_proof']} 张缺原件" if c["missing_proof"] else ""]
     parts = [p for p in parts if p]

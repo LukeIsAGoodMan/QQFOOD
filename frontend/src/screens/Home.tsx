@@ -8,7 +8,7 @@ import { t } from '../lib/i18n'
 import { Badge, EV_COLOR, Empty, LOT_COLOR, LOT_LABEL, Modal, Spinner, errMsg, useLoad, useToast } from '../components/ui'
 import { ScanButton } from '../components/Scan'
 import { IngestModule, TaskCard } from '../modules/basic'
-import { Preview } from '../components/Evidence'
+import { EvImg, Preview } from '../components/Evidence'
 import { PageByName } from './PageView'
 import { BriefCard } from '../modules/brief'
 
@@ -77,7 +77,7 @@ export function EvidenceReview() {
       <div className="card divide-y">
         {(data || []).map((l: any) => (
           <div key={l.link_id} className="flex flex-wrap items-center gap-2 p-3 text-sm">
-            {l.mime?.startsWith('image/') ? <img src={l.url} className="h-12 w-12 cursor-pointer rounded object-cover" onClick={() => setPv(l)} alt="" /> : <button className="btn-secondary btn-sm" onClick={() => setPv(l)}>预览</button>}
+            {l.mime?.startsWith('image/') ? <EvImg src={l.url} className="h-12 w-12 cursor-pointer rounded object-cover" onClick={() => setPv(l)} alt="" /> : <button className="btn-secondary btn-sm" onClick={() => setPv(l)}>预览</button>}
             <div className="min-w-0 flex-1"><div className="truncate">{l.title}</div><div className="text-xs text-slate-500"><Badge color="blue">{l.purpose}</Badge> <Badge color={EV_COLOR[l.verify_status]}>{t(`ev.${l.verify_status}`)}</Badge> {l.uploaded_by} · {dt(l.uploaded_at)}</div></div>
             {linkTo(l) ? <Link className="btn-secondary btn-sm" to={linkTo(l)}>去核验</Link> : <span className="text-xs text-slate-400">{l.target_type}</span>}
           </div>

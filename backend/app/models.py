@@ -233,7 +233,7 @@ class Warehouse(Base):
     id: Mapped[str] = _id("wh")
     code: Mapped[str] = mapped_column(String(32), unique=True)
     name: Mapped[str] = mapped_column(String(200))
-    kind: Mapped[str] = mapped_column(String(16), default="main")  # main 主场地 | external 外库(3PL) | company 公司其他地点（多伦多/温哥华）
+    kind: Mapped[str] = mapped_column(String(16), default="main")  # main 主场地 | external 外库(3PL) | company 公司其他地点（多伦多/温哥华）| partner 合作公司（Vatee）| container 国内干柜
     site_id: Mapped[str | None] = mapped_column(ForeignKey("sites.id"), nullable=True)
     # 是否在本系统管账：False = 只作为来源地（如多伦多、温哥华），发货时不扣它的库存、也不检查账面
     tracked: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -260,6 +260,8 @@ class Sku(Base):
     usage: Mapped[str] = mapped_column(String(16), default="")
     twin_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     lead_days: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 订货提前几天（下单到货要多久）；空 = 用日历默认
+    # 业务线：597 = 597 自营（直接转卖的肉菜调料叉烧针等 + 597 生产的）；transit = 转运代销（干柜干货、冻货、Vatee 相关）。空 = 按分类默认
+    segment: Mapped[str] = mapped_column(String(16), default="")
     std_cost: Mapped[float | None] = mapped_column(Float, nullable=True)  # 参考成本（每基本单位）：没有采购 / 生产记录时财务用它；空 = 0
 
 
@@ -348,6 +350,8 @@ class Transfer(Base):
     status: Mapped[str] = mapped_column(String(20), default="requested")  # requested shipped partial received cancelled
     expected_date: Mapped[str | None] = mapped_column(String(10))
     note: Mapped[str] = mapped_column(String(1000), default="")
+    # 柜里不进库存的东西（生产用具、设备、机器…）：记到「场地与物资」，不记成本（可填估价）
+    assets: Mapped[list] = mapped_column(JSON, default=list)  # [{name, qty, unit, asset_type, note, value}]
     version: Mapped[int] = mapped_column(Integer, default=1)
     created_by: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = TS()
@@ -771,6 +775,8 @@ class SalesOrder(Base):
     customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"))
     site_id: Mapped[str | None] = mapped_column(ForeignKey("customer_sites.id"), nullable=True)
     po_no: Mapped[str] = mapped_column(String(60))
+    # PO 情况：formal 正式 PO | handwritten 手写 PO | none 没有 PO（急单）| waived 不用补（写了原因）。空 = 按 PO 号推断
+    po_kind: Mapped[str] = mapped_column(String(16), default="")
     po_date: Mapped[str | None] = mapped_column(String(10))
     required_date: Mapped[str | None] = mapped_column(String(10))
     category: Mapped[str] = mapped_column(String(40), default="")   # General / Freezer / 中央厨房

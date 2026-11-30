@@ -102,9 +102,10 @@ export function AssetsModule({ preview }: ModProps) {
   const d = useLoad(() => (preview ? Promise.resolve(null) : get(`/api/purchasing/assets?${type !== null ? `type=${encodeURIComponent(type)}&` : ''}q=${encodeURIComponent(q)}`)), [preview, type, q])
   if (preview) return <div className="text-sm text-slate-400">场地建设、设备、生产材料、机器、办公用品（预览不加载数据）</div>
   if (!d.data) return <Spinner />
-  const setAsset = async (lid: string, asset_type: string) => {
-    setBusy(lid)
-    try { await patch(`/api/purchasing/po-lines/${lid}/asset`, { asset_type }); d.reload() } catch (e) { toast(errMsg(e), 'err') } finally { setBusy('') }
+  const setAsset = async (r: any, asset_type: string) => {
+    setBusy(r.line_id)
+    const url = r.source === 'transfer' ? `/api/inv/transfers/${r.transfer_id}/assets/${r.line_id.split(':')[2]}` : `/api/purchasing/po-lines/${r.line_id}/asset`
+    try { await patch(url, { asset_type }); d.reload() } catch (e) { toast(errMsg(e), 'err') } finally { setBusy('') }
   }
   const total = d.data.summary.reduce((a: number, x: any) => a + x.amount, 0)
   return (
@@ -125,18 +126,18 @@ export function AssetsModule({ preview }: ModProps) {
           <div key={r.line_id} className="rounded-lg border border-slate-200 p-3 text-sm">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-medium">{r.item_name}</span>
-              {!r.has_doc && <Badge color="yellow">缺票据</Badge>}
-              <span className="ml-auto font-semibold">{money(r.amount)}</span>
+              {r.source === 'transfer' ? <Badge color="purple">转运来的</Badge> : !r.has_doc && <Badge color="yellow">缺票据</Badge>}
+              <span className="ml-auto font-semibold">{r.source === 'transfer' && !r.valued ? <span className="text-xs font-normal text-slate-500">不记成本</span> : money(r.amount)}</span>
             </div>
             <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-slate-500">
-              <span>{r.date || '—'}</span><span>{r.supplier}</span><span>{r.qty} {r.unit} × {money(r.unit_price)}</span>
-              <button className="-my-2 inline-flex min-h-9 items-center px-1 font-mono text-brand-700 underline" onClick={() => setSel(r.po_id)}>{r.po_code}</button>
+              <span>{r.date || '—'}</span><span>{r.supplier}</span><span>{r.qty} {r.unit}{r.unit_price !== null && ` × ${money(r.unit_price)}`}</span>
+              {r.po_id ? <button className="-my-2 inline-flex min-h-9 items-center px-1 font-mono text-brand-700 underline" onClick={() => setSel(r.po_id)}>{r.po_code}</button> : <span className="font-mono">{r.po_code}</span>}
               {r.asset_note && <span>{r.asset_note}</span>}
             </div>
-            {can('po.manage') ? (
+            {can('po.manage') || (r.source === 'transfer' && can('inventory.transfer')) ? (
               <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label={`${r.item_name} 物资类型`}>
                 {ASSET_TYPES.map((t) => (
-                  <button key={t} type="button" disabled={busy === r.line_id} aria-pressed={r.asset_type === t} onClick={() => setAsset(r.line_id, t)}
+                  <button key={t} type="button" disabled={busy === r.line_id} aria-pressed={r.asset_type === t} onClick={() => setAsset(r, t)}
                     className={`min-h-9 rounded-full border px-3 text-xs ${r.asset_type === t ? 'border-violet-600 bg-violet-600 text-white' : 'border-slate-200'}`}>{t}</button>
                 ))}
               </div>

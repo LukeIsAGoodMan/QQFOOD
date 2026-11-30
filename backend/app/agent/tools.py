@@ -47,7 +47,7 @@ INSTRUCTIONS = (
     "之后用 list_missing_proof 查还缺原件的单据，用 request_upload_link 生成新链接补传；原件先传到了别处（如临时任务）的，单据建好后用 attach_existing_proof 挂过去。原件上传后仍需人核验。"
     "11) 采购分五类：cogs_meat 肉类成本 / cogs_vege 蔬菜成本 / cogs_seasoning 调料成本（买来生产或转卖，进库存）、transportation 运输费、"
     "daily_expense 日常开销（场地建设 / 设备 / 生产材料 / 机器 / 办公用品，只记钱、不进库存，在「场地与物资」里看）。多伦多 / 温哥华发来的货是「转运」，"
-    "用 propose_inbound，只记数量不记成本，不是采购。库存商品只有 肉类 / 蔬菜 / 调料 / 冻货（面点、奶黄包等冷冻转卖货）四类；调料一个商品一份库存（转卖和自己腌肉用的不用分开，也不要建「X（自用）」）。"
+    "用 propose_inbound，只记数量不记成本，不是采购。库存商品只有 肉类 / 蔬菜 / 调料 / 冻货（面点、奶黄包）/ 干货（史努比奶茶瓶等常温转卖货）五类；调料一个商品一份库存（转卖和自己腌肉用的不用分开，也不要建「X（自用）」）。"
     "采购小票：用户发来小票 / 收据照片说“录采购”时用 propose_purchase_receipt（不是 propose_stock_counts）。每行判断：是库存货品（给 sku_code）还是费用（usage=expense，"
     "并给 category transportation / daily_expense 和 asset_type）；一张小票里有货品也有物资时照常一次提交，系统会按类拆成几张采购单。拿不准就问用户。"
     "付款账期：问应付、哪天该付供应商钱时用 list_payables。"
@@ -651,7 +651,7 @@ def _batch_reply(ctx, b, db):
 
 
 @tool("propose_skus", "批量提交 SKU", "批量新增或修改商品主档，以品名为主。rows 每行：name（我们的品名，必填）、tnt_item_no（大统华 Item#，有就填，没有留空，以后看到 PO 再补）、"
-      "tnt_name（大统华品名，可空）、code（内部编码，可空=自动编号；按品名找已有商品，同名即修改）、category（库存分类，必须是 肉类 / 蔬菜 / 调料 / 冻货 之一；包材、办公用品、机器设备不进库存，不要建成商品（记在采购的日常开销）；拿不准就不填=未分类，老板在库存页点选；只改分类也可以：给 name + category）、base_unit（基本单位，如 箱）、"
+      "tnt_name（大统华品名，可空）、code（内部编码，可空=自动编号；按品名找已有商品，同名即修改）、category（库存分类，必须是 肉类 / 蔬菜 / 调料 / 冻货 / 干货 之一；包材、办公用品、机器设备不进库存，不要建成商品（记在采购的日常开销）；拿不准就不填=未分类，老板在库存页点选；只改分类也可以：给 name + category）、base_unit（基本单位，如 箱）、"
       "conversions（{单位: 每个基本单位等于多少}，如 {\"磅\": 20}）、barcode、safety_stock（{仓库编码: 数量}）、"
       "purchase_pack（供应商每箱多少基本单位，如鸡腿肉 40）、ship_pack（出货每箱目标量，如鸡丁 50）。称重品（肉、切粒）基本单位用“磅”。不会直接生效。",
       {"rows": {"type": "array", "minItems": 1, "maxItems": 300, "items": {"type": "object"}},
@@ -781,16 +781,20 @@ def list_customers(ctx, db, customer=None):
 
 @tool("propose_order", "录入客户订单（PO）/ 送货单", "把一张客户 PO（大统华 PO 的 PDF/照片/邮件）录成待确认订单。一张 PO 调用一次；一个 PDF 里有多张 PO（如 General、Freezer）就分别调用。"
       "还没有 PO 先送货的，po_no 留空、按我们的品名录（description 写品名，没有 Item# 就不填）；PO 到了再调用一次并填上 po_no，确认页会提示“补到之前那张送货单”，Item# 自动补上。"
-      "meta：customer（默认大统华）、site（送货点，如 Chino Hills Kitchen Deli）、po_no、po_date、required_date（Delivery Date / Date Required，YYYY-MM-DD）、category（General/Freezer/中央厨房）。"
+      "急单没有 PO 的 po_kind=none，手写 PO 的 po_kind=handwritten（系统会提醒用户找大统华补正式 PO）。数量和 PO 差 10% 以内一般没关系。"
+      "meta：customer（默认大统华）、site（送货点，如 Chino Hills Kitchen Deli）、po_no、po_kind、po_date、required_date（Delivery Date / Date Required，YYYY-MM-DD）、category（General/Freezer/中央厨房）。"
       "lines 每行：item_no（客户 Item#，有就填）、description（用英文品名；PDF 里乱码的中文行忽略）、pack_size、unit（case=箱，lb=磅）、qty、price（单价）、sku_code（如能判断我们对应的 SKU）。"
       "不会直接生效：返回 confirm_url 给用户确认，以及 upload_url 让用户上传 PO 原件。",
-      {"customer": {"type": "string"}, "site": {"type": "string"}, "po_no": {"type": "string"}, "po_date": {"type": "string"},
+      {"customer": {"type": "string"}, "site": {"type": "string"}, "po_no": {"type": "string"},
+       "po_kind": {"type": "string", "enum": ["", "formal", "handwritten", "none"], "description": "PO 情况：formal 正式 / handwritten 手写 / none 没有 PO（急单）；不填按 PO 号推断"},
+       "po_date": {"type": "string"},
        "required_date": {"type": "string"}, "category": {"type": "string"}, "note": {"type": "string"}, "proof_note": {"type": "string", "description": "证据情况：已让用户上传什么，或还没有、何时补（如“签收单在司机那，明天补”）。没有证据也照常提交"},
        "lines": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object"}},
        "source_summary": {"type": "string", "description": "来源，如 “11/5 邮件 PO 623030105 PDF 第 1 页”"}},
       ["lines", "source_summary"], tier="propose")
-def propose_order(ctx, db, lines, source_summary, po_no="", customer=None, site=None, po_date=None, required_date=None, category="", note="", proof_note=""):
-    meta = {"customer": customer or "TNT", "site": site, "po_no": (po_no or "").strip(), "po_date": (po_date or "")[:10] or None,
+def propose_order(ctx, db, lines, source_summary, po_no="", customer=None, site=None, po_date=None, required_date=None, category="", note="", proof_note="",
+                  po_kind=""):
+    meta = {"customer": customer or "TNT", "site": site, "po_no": (po_no or "").strip(), "po_kind": po_kind or "", "po_date": (po_date or "")[:10] or None,
             "required_date": (required_date or "")[:10] or None, "category": category, "note": note, "proof_note": proof_note}
     b = bat_r.create_batch(db, ctx.user, bat_r.BatchIn(kind="order", rows=lines, meta=meta, source_note=source_summary), source=f"agent:{ctx.client}")
     db.commit()
@@ -804,7 +808,7 @@ def propose_order(ctx, db, lines, source_summary, po_no="", customer=None, site=
       {"open_only": {"type": "boolean", "description": "只看未发完的（默认 true）"}, "status": {"type": "string"}})
 def list_orders(ctx, db, open_only=True, status=None):
     rows = ord_r.list_orders(status, open_only and not status, ctx.user, db)
-    return {"count": len(rows), "orders": [{k: r[k] for k in ("code", "po_no", "customer", "site", "required_date", "po_status_label", "latest_delivery", "overdue",
+    return {"count": len(rows), "orders": [{k: r[k] for k in ("code", "po_no", "po_kind_label", "needs_po", "big_variance", "customer", "site", "required_date", "po_status_label", "latest_delivery", "overdue",
                                                               "due_soon", "total", "shipped_amount", "delivered_amount", "remaining_amount", "unmapped")} | {"url": ctx.link(f"/orders?so={r['id']}")}
                                            for r in rows[:50]]}
 
