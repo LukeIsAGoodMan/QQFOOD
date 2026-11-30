@@ -11,7 +11,7 @@ from .db import Base, engine
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 from .agent import oauth as agent_oauth, server as agent_server
-from .routers import backfill as backfill_r, brief as brief_r, calendar as calendar_r, labor as labor_r
+from .routers import backfill as backfill_r, brief as brief_r, calendar as calendar_r, labor as labor_r, finance as finance_r
 from .routers import admin, aliases, auth, batches, evidence, ingest, inventory, metrics, notebook, orders, pages, production, purchasing, records, tasks
 
 def _ensure_columns():
@@ -22,7 +22,7 @@ def _ensure_columns():
             "warehouses": [("tracked", "BOOLEAN NOT NULL DEFAULT 1"), ("active", "BOOLEAN NOT NULL DEFAULT 1")],
             "skus": [("catch_weight", "BOOLEAN NOT NULL DEFAULT 0"), ("purchase_pack", "FLOAT"), ("ship_pack", "FLOAT"),
                      ("active", "BOOLEAN NOT NULL DEFAULT 1"), ("merged_into", "VARCHAR(32)"),
-                     ("usage", "VARCHAR(16) NOT NULL DEFAULT ''"), ("twin_id", "VARCHAR(32)"), ("lead_days", "INTEGER")],
+                     ("usage", "VARCHAR(16) NOT NULL DEFAULT ''"), ("twin_id", "VARCHAR(32)"), ("lead_days", "INTEGER"), ("std_cost", "FLOAT")],
             "production_batches": [("order_id", "VARCHAR(32)"), ("consumed_qty", "FLOAT"), ("loss_qty", "FLOAT"), ("yield_pct", "FLOAT"),
                                    ("expected_yield_pct", "FLOAT"), ("loss_reason", "VARCHAR(300) NOT NULL DEFAULT ''"),
                                    ("boxes", "INTEGER NOT NULL DEFAULT 0")],
@@ -98,7 +98,7 @@ app = FastAPI(title="QQ Food 597 运营管理系统", version="0.3.0", lifespan=
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["*"], allow_headers=["*"])
 
-for r in (brief_r, backfill_r, calendar_r, labor_r, auth, pages, records, tasks, evidence, inventory, aliases, purchasing, orders, production, batches, admin, notebook, ingest, metrics, agent_oauth, agent_server):
+for r in (brief_r, backfill_r, calendar_r, labor_r, finance_r, auth, pages, records, tasks, evidence, inventory, aliases, purchasing, orders, production, batches, admin, notebook, ingest, metrics, agent_oauth, agent_server):
     app.include_router(r.router)
 
 

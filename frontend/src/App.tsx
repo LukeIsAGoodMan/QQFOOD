@@ -13,6 +13,7 @@ import { Audit, Me, Schema, Users } from './screens/Admin'
 import { UploadByLink } from './screens/Agent'
 import { CalendarScreen } from './screens/Calendar'
 import { LaborScreen } from './screens/Labor'
+import { FinanceScreen } from './screens/Finance'
 import { BackfillDetail, BackfillList } from './screens/Backfill'
 
 function Routed() {
@@ -37,6 +38,7 @@ function Routed() {
         <Route path="/ingest" element={<Ingest />} />
         <Route path="/calendar" element={<CalendarScreen />} />
         <Route path="/labor" element={<LaborScreen />} />
+        <Route path="/finance" element={<FinanceScreen />} />
         <Route path="/backfill" element={<BackfillList />} />
         <Route path="/backfill/:id" element={<BackfillDetail />} />
         <Route path="/quality" element={<PageByName match="质量" />} />

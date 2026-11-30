@@ -260,6 +260,7 @@ class Sku(Base):
     usage: Mapped[str] = mapped_column(String(16), default="")
     twin_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     lead_days: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 订货提前几天（下单到货要多久）；空 = 用日历默认
+    std_cost: Mapped[float | None] = mapped_column(Float, nullable=True)  # 参考成本（每基本单位）：没有采购 / 生产记录时财务用它；空 = 0
 
 
 class SafetyStock(Base):

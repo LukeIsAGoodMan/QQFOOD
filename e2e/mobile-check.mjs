@@ -916,6 +916,38 @@ let exceptionTaskId
   await st.context().close()
 }
 
+// ---------- 25. 财务：签收后才算收入；每个产品赚多少、低于提醒线标红；员工 / 采购看不到 ----------
+{
+  const page = await login('boss')
+  const adm = await login('admin')
+  const call = (pg, path, body, method = 'POST') => pg.evaluate(async ([p, b, m]) => { const r = await fetch(p, { method: m, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('qq_token') }, body: b ? JSON.stringify(b) : undefined }); return { status: r.status, body: await r.json() } }, [path, body, method])
+  const now = new Date(); const T = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  const sp = (await call(adm, '/api/inv/skus', { name: 'E2E 辣椒面', category: '调料', base_unit: '袋' })).body.id
+  await call(adm, '/api/purchasing/pos/quick', { supplier: 'E2E 调料行', category: 'cogs_seasoning', purchase_date: T, lines: [{ sku_id: sp, qty: 20, unit_price: 6, lot_code: 'E2E-SP' }] })
+  const tnt = (await call(adm, '/api/orders/customers', null, 'GET')).body.find((c) => c.code === 'TNT')
+  const so = (await call(adm, '/api/orders', { customer_id: tnt.id, site_id: tnt.sites[0].id, po_no: 'E2E-FIN-1', required_date: T, lines: [{ description: 'Chili Powder', unit: '袋', qty: 10, price: 6.5, sku_id: sp }] })).body
+  const o = (await call(adm, `/api/orders/${so.id}`, null, 'GET')).body
+  await call(adm, `/api/orders/${so.id}/ship`, { idempotency_key: 'e2e-fin-' + Date.now(), lines: [{ line_id: o.lines[0].id, qty: 10 }] })
+  const sh = (await call(adm, `/api/orders/${so.id}`, null, 'GET')).body.shipments[0].id
+  await page.goto(`${BASE}/finance`); await page.waitForTimeout(1500)
+  ok('已发未签收：不算收入，单独列出', await page.locator('[aria-label="已发未签收"]', { hasText: 'E2E-FIN-1' }).count() === 1)
+  await call(adm, `/api/orders/shipments/${sh}/deliver`, { exception_reason: 'e2e' })
+  await page.reload(); await page.waitForTimeout(1500)
+  const card = page.locator('[aria-label="每个产品"] .card', { hasText: 'E2E 辣椒面' })
+  ok('签收后：每个产品赚多少（$65 − $60 = $5，毛利 7.7% 低于 15% 标红）', await card.locator('text=$5.00').count() > 0 && await card.locator('text=考虑调价').count() === 1)
+  await checkLayout(page, '财务')
+  await shot(page, 'fin-01-profit')
+  await page.locator('[aria-label="利润表"]').scrollIntoViewIfNeeded()
+  await shot(page, 'fin-02-pl')
+  await page.context().close(); await adm.context().close()
+  for (const who of ['staff1', 'buyer']) {
+    const pg = await login(who)
+    const st = await pg.evaluate(async () => (await fetch('/api/finance/profit?start=2026-01-01&end=2026-01-31', { headers: { Authorization: 'Bearer ' + localStorage.getItem('qq_token') } })).status)
+    ok(`${who} 看不到利润（403）`, st === 403, String(st))
+    await pg.context().close()
+  }
+}
+
 await browser.close()
 const failed = results.filter((r) => !r.pass)
 console.log(`\n${results.length - failed.length}/${results.length} 通过；页面脚本错误 ${pageErrors.length} 个；截图在 e2e/screenshots/`)

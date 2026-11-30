@@ -6,6 +6,7 @@ PO（邮件/照片，ChatGPT 提交或手工录入）→ 订单（按行，客�
 称重箱：每箱称重打标签（编号、SKU、Lot、重量），可同时入库或只给已在库的 Lot 打标签。
 """
 import re
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -780,6 +781,18 @@ def deliver(sid: str, body: DeliverIn, u: User = Depends(current_user), db: Sess
         l.qty_rejected += r.qty
         l.reject_reason = (l.reject_reason + "；" if l.reject_reason else "") + r.reason
         issues.append(f"第 {l.line_no} 行「{l.description}」拒收 {r.qty} {l.order_unit}：{r.reason}")
+    rej = defaultdict(float)
+    for r in body.rejected:
+        if r.line_id in lines and r.qty > 0:
+            rej[r.line_id] += r.qty
+    if rej:  # 拒收也记在这张送货单上（财务按送货单算收入）
+        new = [dict(x) for x in sh.lines]
+        for x in new:
+            take = min(rej.get(x["line_id"], 0.0), x.get("qty", 0))
+            if take > 0:
+                x["rejected"] = round(x.get("rejected", 0) + take, 3)
+                rej[x["line_id"]] -= take
+        sh.lines = new
     sh.status, sh.delivered_by, sh.delivered_at = ("discrepancy" if issues else "delivered"), u.id, _now()
     sh.delivered_on = (body.delivered_on or today().isoformat())[:10]
     sh.received_by, sh.pod_pending = body.received_by.strip(), bool(body.pod_pending and not pod)
