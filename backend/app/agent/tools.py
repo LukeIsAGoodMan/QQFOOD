@@ -54,6 +54,7 @@ INSTRUCTIONS = (
     "12) 历史业务补录（以前发生、系统没记全的单据）用 propose_historical_backfill，只有老板 / 系统管理员能用。先 list_historical_backfills 查有没有补过；"
     "每行默认只补单据，只有确定库存从没记过才 post；采购、收货、生产耗用、销售交付分别补，不要因为销售已交付就认为原料已入账；拿不准就问用户。确认要用户在系统里点。"
     "13) 日历：问这周 / 下周要送什么、要生产什么、哪些原料要提前订、哪天到货、哪天付款，用 get_calendar。"
+    "14) 工时与利润：人工用 get_labor_summary；利润、每个产品赚多少、要不要调价用 get_profit（只有老板 / 财务能看）。"
 )
 
 
@@ -384,6 +385,18 @@ def get_labor_summary(ctx, db, start, end):
     d = lab_r.summary(start, end, None, ctx.user, db)
     return {**d, "workers": [{k: v for k, v in w.items() if k != "days"} for w in d["workers"]], "url": ctx.link("/labor"),
             "note": "人工是按时薪和加州加班规则估算的成本，不是正式工资单。"}
+
+
+@tool("get_profit", "利润与每个产品赚多少", "一段时间的利润表：收入（客户签收的送货，实发 − 拒收 × PO 单价）、原料成本（卖出去的货 × 单位成本：采购均价 / 生产含损耗 / 转运记 0）、"
+      "毛利、人工、运输费、生产材料与办公用品、采购税运费、经营利润；场地建设 / 设备 / 机器单独列（不进经营利润）；每个产品的数量、收入、成本、利润、毛利率、每单位利润、"
+      "是否低于毛利提醒线（考虑调价）；已发未签收的单独列。只有老板 / 财务能看。",
+      {"start": {"type": "string", "description": "YYYY-MM-DD"}, "end": {"type": "string", "description": "YYYY-MM-DD（最多一年）"}}, ["start", "end"])
+def get_profit(ctx, db, start, end):
+    from ..routers import finance as fin_r
+    d = fin_r.get_profit(start, end, ctx.user, db)
+    d["url"] = ctx.link("/finance")
+    d["note_for_ai"] = "人工没有分摊到每个产品（老板定的：暂不做）；转运来的货成本按 0 算，利润会偏高，提醒用户。"
+    return d
 
 
 @tool("list_people", "人员", "列出系统用户的姓名和角色（用于指派任务）。")
