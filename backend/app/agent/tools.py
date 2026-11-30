@@ -53,6 +53,7 @@ INSTRUCTIONS = (
     "付款账期：问应付、哪天该付供应商钱时用 list_payables。"
     "12) 历史业务补录（以前发生、系统没记全的单据）用 propose_historical_backfill，只有老板 / 系统管理员能用。先 list_historical_backfills 查有没有补过；"
     "每行默认只补单据，只有确定库存从没记过才 post；采购、收货、生产耗用、销售交付分别补，不要因为销售已交付就认为原料已入账；拿不准就问用户。确认要用户在系统里点。"
+    "13) 日历：问这周 / 下周要送什么、要生产什么、哪些原料要提前订、哪天到货、哪天付款，用 get_calendar。"
 )
 
 
@@ -359,6 +360,20 @@ def list_payables(ctx, db, include_paid=False):
 def list_site_assets(ctx, db, asset_type=None, query=""):
     d = pur_r.assets(asset_type, query or "", ctx.user, db)
     return {"summary": d["summary"], "count": len(d["rows"]), "items": d["rows"][:100]}
+
+
+@tool("get_calendar", "日历（送货 / 生产 / 订货 / 到货 / 付款）", "按日期看：客户 PO 的送货（送什么、还差多少、是否还没排生产）、已排生产（产量、要用多少原料）、"
+      "订货提醒（哪天前要下单、缺多少、建议几箱、是否已晚）、采购到货、供应商付款到期。默认本周起两周。排生产要用户在系统日历里点；你只能查看和提醒。",
+      {"start": {"type": "string", "description": "YYYY-MM-DD，默认本周一"}, "end": {"type": "string", "description": "YYYY-MM-DD，默认开始后 13 天（最多 3 个月）"},
+       "types": {"type": "string", "description": "逗号分隔，只看某几类：delivery,production,buy,arrival,payment"}})
+def get_calendar(ctx, db, start=None, end=None, types=None):
+    from ..routers import calendar as cal_r
+    d = cal_r.calendar(start, end, ctx.user, db)
+    want = {x.strip() for x in (types or "").split(",") if x.strip()}
+    evs = [e for e in d["events"] if not want or e["type"] in want]
+    return {"start": d["start"], "end": d["end"], "today": d["today"], "count": len(evs), "events": evs[:150],
+            "late_buys": d["alerts"]["late_buys"], "orders_not_scheduled": d["alerts"]["unscheduled_orders"],
+            "url": ctx.link(f"/calendar?start={d['start']}")}
 
 
 @tool("list_people", "人员", "列出系统用户的姓名和角色（用于指派任务）。")

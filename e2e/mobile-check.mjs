@@ -845,6 +845,39 @@ let exceptionTaskId
   await page.context().close()
 }
 
+// ---------- 23. 日历：客户 PO 送货日 → 一键排生产 → 原料订货提醒 → 生成采购单草稿 ----------
+{
+  const page = await login('admin')
+  const call = (path, body, method = 'POST') => page.evaluate(async ([p, b, m]) => { const r = await fetch(p, { method: m, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('qq_token') }, body: b ? JSON.stringify(b) : undefined }); return { status: r.status, body: await r.json() } }, [path, body, method])
+  const iso = (n) => { const d = new Date(Date.now() + n * 864e5); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+  const raw = (await call('/api/inv/skus', { name: 'E2E 梅头肉', category: '肉类', base_unit: '磅', purchase_pack: 65 })).body.id
+  const fg = (await call('/api/inv/skus', { name: 'E2E 咕咾肉丁', category: '肉类', base_unit: '磅', ship_pack: 50 })).body.id
+  await call(`/api/production/recipes/${fg}`, { lines: [{ sku_id: raw, yield_pct: 95 }] }, 'PUT')
+  const tnt = (await call('/api/orders/customers', null, 'GET')).body.find((c) => c.code === 'TNT')
+  await call('/api/orders', { customer_id: tnt.id, site_id: tnt.sites[0].id, po_no: 'E2E-CAL-1', required_date: iso(3), lines: [{ description: 'Pork Diced', unit: 'lb', qty: 300, price: 3.68, sku_id: fg }] })
+  await page.goto(`${BASE}/calendar`); await page.waitForTimeout(1500)
+  const card = page.locator('[aria-label="送货 PO E2E-CAL-1"]')
+  ok('日历显示送货：送什么、还没排生产', await card.locator('text=还没排生产：E2E 咕咾肉丁 300 磅').count() === 1)
+  await checkLayout(page, '日历（送货）')
+  await shot(page, 'cal-01-delivery')
+  await card.locator('button', { hasText: '排生产' }).tap(); await page.waitForTimeout(1200)
+  const prod = page.locator('[aria-label="生产 E2E 咕咾肉丁"]')
+  ok('一键排生产：送货前一天，按出成率算原料', await prod.count() === 1 && await prod.locator('text=E2E 梅头肉 315.79 磅').count() === 1)
+  const buy = page.locator('[aria-label="订货 E2E 梅头肉"]')
+  ok('原料订货提醒：建议 5 箱（325 磅）', await buy.locator('text=建议买 5 箱').count() === 1)
+  await checkLayout(page, '日历（生产 + 订货）')
+  await shot(page, 'cal-02-plan')
+  await buy.locator('button', { hasText: '生成采购单草稿' }).tap(); await page.waitForTimeout(1800)
+  ok('生成采购单草稿并打开', page.url().includes('po=') && await page.locator('div[role=dialog]', { hasText: 'E2E 梅头肉' }).count() > 0, page.url())
+  await page.goto(`${BASE}/calendar`); await page.waitForTimeout(1200)
+  await page.locator('[aria-label="生产 E2E 咕咾肉丁"]').locator('button', { hasText: '改' }).tap(); await page.waitForTimeout(500)
+  await checkLayout(page, '改排产')
+  await page.locator('div[role=dialog] input[type=number]').fill('250')
+  await page.locator('div[role=dialog] button', { hasText: '保存' }).tap(); await page.waitForTimeout(1200)
+  ok('改排产后送货显示还差 50 磅没排', await page.locator('[aria-label="送货 PO E2E-CAL-1"]').locator('text=还没排生产：E2E 咕咾肉丁 50 磅').count() === 1)
+  await page.context().close()
+}
+
 await browser.close()
 const failed = results.filter((r) => !r.pass)
 console.log(`\n${results.length - failed.length}/${results.length} 通过；页面脚本错误 ${pageErrors.length} 个；截图在 e2e/screenshots/`)

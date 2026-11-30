@@ -222,6 +222,7 @@ class RunIn(BaseModel):
     lot_code: str
     expiry: str | None = None
     order_id: str | None = None
+    schedule_id: str | None = None  # 按哪条排产做的（不填自动找同产品最早的一条）
     inputs: list[RunInput]
     leftover: str = "loss"            # loss = 所选原料批次剩余全部当损耗；keep = 只扣实际用量，剩余留在库存
     box_weights: list[float] = []     # 称重品：每箱实重
@@ -329,7 +330,9 @@ def create_run(body: RunIn, u: User = Depends(current_user), db: Session = Depen
         db.add(QualityEvent(lot_id=lot.id, action="release", reason="完工即放行", basis=f"生产记录 {b.code}",
                             signature_meaning="我已检查本批次产品，批准放行", signed_by=u.id))
     db.flush()
-    audit(db, u, "production.run", "batch", b.id, output=output, consumed=consumed, loss=loss, yield_pct=yld, boxes=len(boxes), released=body.release)
+    from .calendar import mark_done_by_run
+    ps = mark_done_by_run(db, out_sku.id, body.order_id, b.id, body.schedule_id)
+    audit(db, u, "production.run", "batch", b.id, schedule=ps.id if ps else None, output=output, consumed=consumed, loss=loss, yield_pct=yld, boxes=len(boxes), released=body.release)
     db.commit()
     return {"duplicate": False, "run": run_out(db, b),
             "boxes": [{"id": x.id, "serial": x.serial, "weight": x.weight, "lot_code": lot.lot_code, "sku_code": out_sku.code,
