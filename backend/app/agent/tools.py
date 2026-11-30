@@ -47,7 +47,7 @@ INSTRUCTIONS = (
     "之后用 list_missing_proof 查还缺原件的单据，用 request_upload_link 生成新链接补传；原件先传到了别处（如临时任务）的，单据建好后用 attach_existing_proof 挂过去。原件上传后仍需人核验。"
     "11) 采购分五类：cogs_meat 肉类成本 / cogs_vege 蔬菜成本 / cogs_seasoning 调料成本（买来生产或转卖，进库存）、transportation 运输费、"
     "daily_expense 日常开销（场地建设 / 设备 / 生产材料 / 机器 / 办公用品，只记钱、不进库存，在「场地与物资」里看）。多伦多 / 温哥华发来的货是「转运」，"
-    "用 propose_inbound，只记数量不记成本，不是采购。库存商品只有 肉类 / 蔬菜 / 调料 三类；调料一个商品一份库存（转卖和自己腌肉用的不用分开，也不要建「X（自用）」）。"
+    "用 propose_inbound，只记数量不记成本，不是采购。库存商品只有 肉类 / 蔬菜 / 调料 / 冻货（面点、奶黄包等冷冻转卖货）四类；调料一个商品一份库存（转卖和自己腌肉用的不用分开，也不要建「X（自用）」）。"
     "采购小票：用户发来小票 / 收据照片说“录采购”时用 propose_purchase_receipt（不是 propose_stock_counts）。每行判断：是库存货品（给 sku_code）还是费用（usage=expense，"
     "并给 category transportation / daily_expense 和 asset_type）；一张小票里有货品也有物资时照常一次提交，系统会按类拆成几张采购单。拿不准就问用户。"
     "付款账期：问应付、哪天该付供应商钱时用 list_payables。"
@@ -613,7 +613,7 @@ def _batch_reply(ctx, b, db):
 
 
 @tool("propose_skus", "批量提交 SKU", "批量新增或修改商品主档，以品名为主。rows 每行：name（我们的品名，必填）、tnt_item_no（大统华 Item#，有就填，没有留空，以后看到 PO 再补）、"
-      "tnt_name（大统华品名，可空）、code（内部编码，可空=自动编号；按品名找已有商品，同名即修改）、category（库存分类，必须是 肉类 / 蔬菜 / 调料 之一；包材、办公用品、机器设备不进库存，不要建成商品（记在采购的日常开销）；拿不准就不填=未分类，老板在库存页点选；只改分类也可以：给 name + category）、base_unit（基本单位，如 箱）、"
+      "tnt_name（大统华品名，可空）、code（内部编码，可空=自动编号；按品名找已有商品，同名即修改）、category（库存分类，必须是 肉类 / 蔬菜 / 调料 / 冻货 之一；包材、办公用品、机器设备不进库存，不要建成商品（记在采购的日常开销）；拿不准就不填=未分类，老板在库存页点选；只改分类也可以：给 name + category）、base_unit（基本单位，如 箱）、"
       "conversions（{单位: 每个基本单位等于多少}，如 {\"磅\": 20}）、barcode、safety_stock（{仓库编码: 数量}）、"
       "purchase_pack（供应商每箱多少基本单位，如鸡腿肉 40）、ship_pack（出货每箱目标量，如鸡丁 50）。称重品（肉、切粒）基本单位用“磅”。不会直接生效。",
       {"rows": {"type": "array", "minItems": 1, "maxItems": 300, "items": {"type": "object"}},

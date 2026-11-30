@@ -185,7 +185,7 @@ function SkuForm({ sku, onDone }: { sku?: any; onDone: (id?: string) => void }) 
       <div className="text-lg font-semibold">{sku ? `编辑「${sku.name}」` : '新建商品'}</div>
       <Field label="品名（我们自己的叫法，不能重名）"><input className="input" value={f.name} onChange={set('name')} placeholder="如 剁椒" /></Field>
       <div><div className="label">分类</div><CategoryPicker value={f.category} onPick={(c) => setF({ ...f, category: c })} /></div>
-      <p className="-mt-1 text-xs text-slate-500">库存只放肉类、蔬菜、调料。调料转卖和自己腌肉用的都是这一个商品、一份库存：发给客户算转卖，生产领料算自用。包材、办公用品、机器设备不用建商品，记在「场地与物资」。</p>
+      <p className="-mt-1 text-xs text-slate-500">库存只放肉类、蔬菜、调料、冻货。调料转卖和自己腌肉用的都是这一个商品、一份库存：发给客户算转卖，生产领料算自用。包材、办公用品、机器设备不用建商品，记在「场地与物资」。</p>
       <div className="grid grid-cols-2 gap-2">
         <Field label="大统华 Item#（可空）"><input className="input" inputMode="numeric" value={f.tnt_item_no} onChange={set('tnt_item_no')} placeholder="以后看到 PO 会自动补" /></Field>
         <Field label="基本单位"><select className="input" value={f.base_unit} onChange={set('base_unit')}>{[...new Set([...UNITS, f.base_unit])].map((x) => <option key={x}>{x}</option>)}</select></Field>

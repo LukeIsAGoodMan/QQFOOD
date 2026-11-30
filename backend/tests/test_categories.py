@@ -1,4 +1,4 @@
-"""库存分类：肉类 / 蔬菜 / 调料（+ 未分类 兜底）；物资（包材、机器、办公用品）不进库存；采购单五类。"""
+"""库存分类：肉类 / 蔬菜 / 调料 / 冻货（+ 未分类 兜底）；物资（包材、机器、办公用品）不进库存；采购单五类。"""
 from app.categories import SKU_CATEGORIES, guess, normalize
 from app.db import SessionLocal
 from app.models import AppSetting, Sku
@@ -13,13 +13,13 @@ def master(client, h):
 
 def test_CAT01_guess_and_normalize():
     from app.categories import guess_asset_type, normalize_po_category
-    assert SKU_CATEGORIES == ["肉类", "蔬菜", "调料"]
+    assert SKU_CATEGORIES == ["肉类", "蔬菜", "调料", "冻货"]
     assert guess("示例 鸡腿肉（原料）", "原料") == "肉类"
     assert guess("大白菜", "原料") == "蔬菜"
     assert guess("香料包", "原料") == "调料"
     assert guess("MLT Soup Base 10kg", "干货") == "调料"
-    assert guess("牛肉丸", "冻货") == "肉类"
-    assert guess("奶黄流沙包", "冻货") == "未分类"     # 认不出 → 让人选
+    assert guess("奶黄流沙包", "冻货") == "冻货" and normalize("bakery") == "冻货" and normalize("冻货") == "冻货"
+    assert guess("奶黄流沙包", "成品") == "未分类"     # 认不出 → 让人选
     assert normalize("原料肉") == "肉类" and normalize("干货") == "调料" and normalize("meat") == "肉类" and normalize("") == "未分类"
     assert normalize("生产用品") is None and normalize("设备") is None and normalize("乱填") is None  # 物资不进库存
     assert normalize_po_category("COGS-Meat") == "cogs_meat" and normalize_po_category("运费") == "transportation"

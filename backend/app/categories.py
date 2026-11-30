@@ -1,6 +1,7 @@
 """分类（2026-11-29 老板重新定的）。
 
-一、库存商品分类：只有成本类货品进库存 —— 肉类 / 蔬菜 / 调料（+ 未分类 兜底）。
+一、库存商品分类：只有成本类货品进库存 —— 肉类 / 蔬菜 / 调料 / 冻货（+ 未分类 兜底）。
+    冻货 = 面点、奶黄包、丸子等冷冻转卖货（多半从多伦多 / 温哥华转运来）；采购时按采购单分类记成本。
     调料既转卖又自己腌肉用：一个商品一份库存，发给客户就是转卖，生产领料就是自用，不用提前分。
     包材、办公用品、机器、设备不进库存，记在「场地与物资」里（采购的日常开销行）。
 
@@ -16,7 +17,7 @@
 """
 import re
 
-SKU_CATEGORIES = ["肉类", "蔬菜", "调料"]
+SKU_CATEGORIES = ["肉类", "蔬菜", "调料", "冻货"]
 UNCATEGORIZED = "未分类"
 ALL = SKU_CATEGORIES + [UNCATEGORIZED]
 FOOD = set(SKU_CATEGORIES)  # 库存里都是食品：收货 / 盘点要 Lot（追溯）
@@ -99,6 +100,7 @@ _SYN = {
     "vege": "蔬菜", "cogs_vege": "蔬菜",
     "调料": "调料", "调味": "调料", "调味料": "调料", "香料": "调料", "辅料": "调料", "调料辅料": "调料", "干货": "调料",
     "seasoning": "调料", "spice": "调料", "spices": "调料", "sauce": "调料", "cogs_seasoning": "调料",
+    "冻货": "冻货", "冷冻": "冻货", "冻品": "冻货", "frozen": "冻货", "bakery": "冻货", "面点": "冻货", "点心": "冻货",
     "未分类": UNCATEGORIZED, "": UNCATEGORIZED,
 }
 
@@ -119,6 +121,8 @@ def guess(name: str, old: str = "") -> str:
         return "肉类"
     if old in ("原料菜",):
         return "蔬菜"
+    if old in ("冻货", "冷冻", "冻品", "frozen"):
+        return "冻货"
     for k in ("调料", "肉类", "蔬菜") if old == "干货" else ("肉类", "蔬菜", "调料"):
         if _hit(k, name):
             return k
@@ -128,7 +132,7 @@ def guess(name: str, old: str = "") -> str:
 def normalize(cat, name: str = "") -> str | None:
     """把输入的分类转成三类之一（或未分类）。物资类（包材、机器…）或认不出来返回 None（调用方报错）。"""
     c = str(cat or "").strip()
-    if c in ("原料", "成品", "冻货", "冷冻", "冻品", "frozen"):
+    if c in ("原料", "成品"):
         return guess(name, c)
     return _SYN.get(c) or _SYN.get(c.lower())
 
