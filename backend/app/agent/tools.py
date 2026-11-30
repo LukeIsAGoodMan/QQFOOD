@@ -376,6 +376,16 @@ def get_calendar(ctx, db, start=None, end=None, types=None):
             "url": ctx.link(f"/calendar?start={d['start']}")}
 
 
+@tool("get_labor_summary", "工人工时与人工", "一段时间（一周 / 两周 / 一个月）每个工人的工时：正常、1.5 倍加班、2 倍，按时薪和加州加班规则算的人工合计，以及每天合计。"
+      "只有老板 / 主管 / 财务能看。录工时、改时薪要用户在系统「工时」里做。",
+      {"start": {"type": "string", "description": "YYYY-MM-DD"}, "end": {"type": "string", "description": "YYYY-MM-DD（最多 3 个月）"}}, ["start", "end"])
+def get_labor_summary(ctx, db, start, end):
+    from ..routers import labor as lab_r
+    d = lab_r.summary(start, end, None, ctx.user, db)
+    return {**d, "workers": [{k: v for k, v in w.items() if k != "days"} for w in d["workers"]], "url": ctx.link("/labor"),
+            "note": "人工是按时薪和加州加班规则估算的成本，不是正式工资单。"}
+
+
 @tool("list_people", "人员", "列出系统用户的姓名和角色（用于指派任务）。")
 def list_people(ctx, db):
     return {"people": [{"name": u.display_name, "role": ROLES.get(u.role, u.role)} for u in db.query(User).filter_by(active=True)
