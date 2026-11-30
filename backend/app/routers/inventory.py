@@ -17,7 +17,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..categories import SKU_CATEGORIES, normalize as norm_category
+from ..categories import SKU_CATEGORIES, normalize as norm_category, not_stock_hint
 from ..core import audit, current_user, get_or_404, notify, require
 from ..db import get_db
 from ..models import (InventoryPosting, InventoryTxn, Lot, ProductionBatch, QualityEvent, Reservation, SafetyStock,
@@ -172,7 +172,7 @@ def create_sku(body: SkuIn, u: User = Depends(current_user), db: Session = Depen
     body.name = _check_name(db, body.name)
     cat = norm_category(body.category, body.name)
     if cat is None:
-        raise HTTPException(400, f"分类需为 {'/'.join(SKU_CATEGORIES)}")
+        raise HTTPException(400, not_stock_hint(body.category))
     body.category = cat
     body.code = body.code.strip().upper() or next_sku_code(db)
     if db.query(Sku).filter_by(code=body.code).first():
@@ -225,7 +225,7 @@ def patch_sku(sid: str, body: SkuPatch, u: User = Depends(current_user), db: Ses
     if body.category is not None:
         cat = norm_category(body.category, s.name)
         if cat is None:
-            raise HTTPException(400, f"分类需为 {'/'.join(SKU_CATEGORIES)}")
+            raise HTTPException(400, not_stock_hint(body.category))
         s.category = cat
     if body.name is not None and body.name.strip() != s.name:
         s.name = _check_name(db, body.name, s.id)

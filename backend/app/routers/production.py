@@ -191,8 +191,9 @@ class PlanBuyIn(BaseModel):
 @router.post("/plan/purchase")
 def plan_to_po(body: PlanBuyIn, u: User = Depends(current_user), db: Session = Depends(get_db)):
     """把备料建议生成采购单草稿（按磅下单，备注里写箱数）；之后在采购页补价格、提交。"""
+    from ..categories import SKU_TO_COGS
     from .purchasing import POIn, POLineIn, create_po
-    lines = []
+    lines, classes = [], []
     for it in body.items:
         s = get_or_404(db, Sku, it.get("sku_id"), "SKU 不存在")
         q = float(it.get("qty") or 0)
@@ -200,9 +201,11 @@ def plan_to_po(body: PlanBuyIn, u: User = Depends(current_user), db: Session = D
             continue
         name = s.name + (f"（{int(it['cases'])} 箱 × {s.purchase_pack:g} {s.base_unit}）" if it.get("cases") and s.purchase_pack else "")
         lines.append(POLineIn(sku_id=s.id, item_name=name, unit=s.base_unit, qty_ordered=q, unit_price=float(it.get("unit_price") or 0)))
+        classes.append(SKU_TO_COGS.get(s.category) or "cogs_meat")
     if not lines:
         raise HTTPException(400, "没有要采购的行")
-    return create_po(POIn(supplier=body.supplier, category="原料包材", expected_date=body.expected_date, lines=lines,
+    cat = max(set(classes), key=classes.count)  # 按原料分类：肉 → 肉类成本，菜 → 蔬菜成本，调料 → 调料成本
+    return create_po(POIn(supplier=body.supplier, category=cat, expected_date=body.expected_date, lines=lines,
                           note="由备料计划生成：按订单需求、出成率与供应商箱规计算"), u, db)
 
 

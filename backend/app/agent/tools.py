@@ -45,8 +45,12 @@ INSTRUCTIONS = (
     "10) 证据（proof）：每次提交或更新采购、库存、出货、生产、安装结果，工具返回里都有 proof：按 proof.suggested 主动提醒用户上传对应的 PDF / 照片原件，"
     "并给出 proof.upload_url（手机直接传，30 分钟有效）。用户暂时没有就照常提交，在 proof_note 写明缺什么、何时补；不要因为缺证据而不提交，也不要编造证据。"
     "之后用 list_missing_proof 查还缺原件的单据，用 request_upload_link 生成新链接补传；原件先传到了别处（如临时任务）的，单据建好后用 attach_existing_proof 挂过去。原件上传后仍需人核验。"
-    "11) 采购小票：用户发来小票 / 收据照片说“录采购”时用 propose_purchase_receipt（不是 propose_stock_counts）。每行判断 usage：转卖 / 自用（腌制切配）/ 费用；"
-    "同一种香料一部分自用一部分转卖时用 self_qty 拆，拿不准就问用户。"
+    "11) 采购分五类：cogs_meat 肉类成本 / cogs_vege 蔬菜成本 / cogs_seasoning 调料成本（买来生产或转卖，进库存）、transportation 运输费、"
+    "daily_expense 日常开销（场地建设 / 设备 / 生产材料 / 机器 / 办公用品，只记钱、不进库存，在「场地与物资」里看）。多伦多 / 温哥华发来的货是「转运」，"
+    "用 propose_inbound，只记数量不记成本，不是采购。库存商品只有 肉类 / 蔬菜 / 调料 / 冻货（面点、奶黄包等冷冻转卖货）四类；调料一个商品一份库存（转卖和自己腌肉用的不用分开，也不要建「X（自用）」）。"
+    "采购小票：用户发来小票 / 收据照片说“录采购”时用 propose_purchase_receipt（不是 propose_stock_counts）。每行判断：是库存货品（给 sku_code）还是费用（usage=expense，"
+    "并给 category transportation / daily_expense 和 asset_type）；一张小票里有货品也有物资时照常一次提交，系统会按类拆成几张采购单。拿不准就问用户。"
+    "付款账期：问应付、哪天该付供应商钱时用 list_payables。"
     "12) 历史业务补录（以前发生、系统没记全的单据）用 propose_historical_backfill，只有老板 / 系统管理员能用。先 list_historical_backfills 查有没有补过；"
     "每行默认只补单据，只有确定库存从没记过才 post；采购、收货、生产耗用、销售交付分别补，不要因为销售已交付就认为原料已入账；拿不准就问用户。确认要用户在系统里点。"
 )
@@ -320,8 +324,8 @@ def list_purchase_orders(ctx, db, status=None, open_only=False, overdue_only=Fal
     if overdue_only:
         rows = [r for r in rows if r["overdue"]]
     return {"approval_limit_usd": pur_r.approval_limit(db), "count": len(rows), "purchase_orders": [
-        {k: r[k] for k in ("id", "code", "supplier", "category", "status_label", "total", "expected_date", "overdue", "received_pct",
-                           "pending_receipts", "payment_label", "owner")} | {"url": ctx.link(f"/purchasing?po={r['id']}")} for r in rows[:30]]}
+        {k: r[k] for k in ("id", "code", "supplier", "category", "category_label", "status_label", "total", "expected_date", "overdue", "received_pct",
+                           "pending_receipts", "payment_label", "owner", "terms_label", "due_date", "bucket")} | {"url": ctx.link(f"/purchasing?po={r['id']}")} for r in rows[:30]]}
 
 
 @tool("get_purchase_order", "采购单详情", "按采购单号（如 PO-261104-001）或 id 查看：行明细（订购/已收/拒收/未到）、审批签名、收货单、发票与应付参考额核对、付款状态。批准、入账、核对需在系统中完成。",
@@ -337,6 +341,24 @@ def get_purchase_order(ctx, db, po):
     d["url"] = ctx.link(f"/purchasing?po={obj.id}")
     d["note_for_ai"] = "批准、收货入账、付款核对都需要有权限的人在系统中签名完成；你可以用 propose_change 提议修改预计到货。"
     return d
+
+
+@tool("list_payables", "应付账款（账期）", "该给供应商付多少钱、哪天付：每张未付采购单的金额、账期（Net 30 等）、应付日、还剩几天，"
+      "按 已逾期 / 7 天内到期 / 以后到期 / 待起算（未开票未到货）/ 未设账期 分组汇总。登记付款要用户在系统里上传付款凭证。",
+      {"include_paid": {"type": "boolean", "description": "也列出已付的"}})
+def list_payables(ctx, db, include_paid=False):
+    d = pur_r.payables(include_paid, ctx.user, db)
+    for r in d["rows"][:80]:
+        r["url"] = ctx.link(f"/purchasing?po={r['id']}")
+    return {"summary": d["summary"], "count": len(d["rows"]), "payables": d["rows"][:80]}
+
+
+@tool("list_site_assets", "场地与物资", "日常开销买的东西（不进库存）：场地建设 / 设备 / 生产材料 / 机器 / 办公用品，每项的品名、金额、日期、商家、采购单号、有没有票据，及各类合计。",
+      {"asset_type": {"type": "string", "description": "只看一类：场地建设 / 设备 / 生产材料 / 机器 / 办公用品；空字符串 = 待分类"},
+       "query": {"type": "string"}})
+def list_site_assets(ctx, db, asset_type=None, query=""):
+    d = pur_r.assets(asset_type, query or "", ctx.user, db)
+    return {"summary": d["summary"], "count": len(d["rows"]), "items": d["rows"][:100]}
 
 
 @tool("list_people", "人员", "列出系统用户的姓名和角色（用于指派任务）。")
@@ -591,7 +613,7 @@ def _batch_reply(ctx, b, db):
 
 
 @tool("propose_skus", "批量提交 SKU", "批量新增或修改商品主档，以品名为主。rows 每行：name（我们的品名，必填）、tnt_item_no（大统华 Item#，有就填，没有留空，以后看到 PO 再补）、"
-      "tnt_name（大统华品名，可空）、code（内部编码，可空=自动编号；按品名找已有商品，同名即修改）、category（库存分类，必须是 干货/冻货/原料肉/原料菜/生产用品/公司用品/生产机器 之一；拿不准就不填=未分类，老板在库存页点选；只改分类也可以：给 name + category）、base_unit（基本单位，如 箱）、"
+      "tnt_name（大统华品名，可空）、code（内部编码，可空=自动编号；按品名找已有商品，同名即修改）、category（库存分类，必须是 肉类 / 蔬菜 / 调料 / 冻货 之一；包材、办公用品、机器设备不进库存，不要建成商品（记在采购的日常开销）；拿不准就不填=未分类，老板在库存页点选；只改分类也可以：给 name + category）、base_unit（基本单位，如 箱）、"
       "conversions（{单位: 每个基本单位等于多少}，如 {\"磅\": 20}）、barcode、safety_stock（{仓库编码: 数量}）、"
       "purchase_pack（供应商每箱多少基本单位，如鸡腿肉 40）、ship_pack（出货每箱目标量，如鸡丁 50）。称重品（肉、切粒）基本单位用“磅”。不会直接生效。",
       {"rows": {"type": "array", "minItems": 1, "maxItems": 300, "items": {"type": "object"}},
@@ -668,12 +690,15 @@ def propose_item_aliases(ctx, db, rows, source_summary):
 
 # ---------- customer orders (大统华 PO 等) ----------
 @tool("propose_purchase_receipt", "录采购小票", "把一张采购小票 / 收据（超市、批发店、Restaurant Depot、Costco、本地供应商）录成待确认的采购：确认后生成一张已收货的采购记录，"
-      "有对应商品的行入库（默认 597），其他记为费用（不入库），小票原件挂在采购单上。一张小票调用一次。"
+      "有对应商品的行入库（默认 597）并按商品分类记 肉类 / 蔬菜 / 调料 成本，其他记为费用（运输费或日常开销，不入库）；一张小票里不同类的东西自动拆成几张采购单（同一个小票号），"
+      "小票原件挂在每张采购单上。一张小票调用一次。"
       "meta：supplier（商家，必填，用小票抬头）、purchase_date（YYYY-MM-DD）、receipt_no（小票号 / 交易号）、tax、total（小票总额）、"
       "payment_method（公司卡 / 现金 / 个人垫付 / 支票 / 转账 / 其他）、paid_by（个人垫付时必填：谁付的）、warehouse_code（默认 WH597）。"
       "lines 每行：party_name（小票上的品名原文）、party_code（小票上的商品编码，有就填）、qty、unit（小票单位，如 bag / lb / ea / case）、unit_price、amount（这一行小计）、"
-      "sku_code（能确定对应我们哪个商品才填）、usage（resale 转卖 / production 自用：腌制切配用 / expense 费用不入库，如油费、文具、餐费、清洁剂）、"
-      "self_qty（同一行里自用的部分，按我们的基本单位；其余算转卖。香料等一部分自用一部分卖给大统华时用）、lot_code（有就填，没有系统按 商家-日期 自动编）。"
+      "sku_code（能确定对应我们哪个商品才填）、usage（expense = 费用不入库，如运费、手套、纸箱、文具、工具、设备；货品不用填）、"
+      "category（可空：货品默认按商品分类；费用行填 transportation 运输费 / daily_expense 日常开销，默认日常开销）、"
+      "asset_type（日常开销行：场地建设 / 设备 / 生产材料 / 机器 / 办公用品，不填按品名猜）、lot_code（有就填，没有系统按 商家-日期 自动编）。"
+      "调料不分转卖 / 自用，整行进同一个商品。"
       "折扣行写成负金额的 expense 行或并进对应行。看不清的不要猜：留空让用户在确认页选。不会直接生效。",
       {"meta": {"type": "object"}, "lines": {"type": "array", "minItems": 1, "maxItems": 150, "items": {"type": "object"}},
        "source_summary": {"type": "string", "description": "如 “11/12 Costco 小票照片”"}, "proof_note": {"type": "string", "description": "小票原件情况：已让用户上传，或还没有、何时补"}},
@@ -683,7 +708,7 @@ def propose_purchase_receipt(ctx, db, meta, lines, source_summary, proof_note=""
     b = bat_r.create_batch(db, ctx.user, bat_r.BatchIn(kind="purchase", rows=lines, meta=meta, source_note=source_summary), source=f"agent:{ctx.client}")
     db.commit()
     out = _batch_reply(ctx, b, db)
-    out["summary_legend"].update({"stock": "入库", "expense": "费用（不入库）"})
+    out["summary_legend"].update({"stock": "入库（成本类）", "expense": "费用（运输费 / 日常开销，不入库）"})
     out["upload_url"] = out["proof"]["upload_url"]
     out["message"] += " 请用 upload_url 上传小票照片（确认后挂到采购单）；没有也可以先确认，之后再补。"
     return out
@@ -783,7 +808,7 @@ def get_production_plan(ctx, db):
 
 # ---------- 历史业务补录（只有老板 / 系统管理员；确认、改已确认单、作废已确认单都要人在系统里点） ----------
 _BF_LINE = ("每行：name 品名；sku（已有商品：品名 / 内部编号 / 大统华 Item#）或 new_sku {name, category, base_unit, usage, conversions}（没有才新建，同名会复用）；"
-            "item_type 食品原料 / 调料辅料 / 包材 / 生产用品 / 维修材料 / 设备 / 成品 / 费用；category 可空；qty、unit、factor（1 个 unit = 几个基本单位，主档没有换算时必填）；"
+            "item_type 食品原料 / 调料 / 成品（这三类可以记库存）/ 生产材料 / 场地建设 / 设备 / 机器 / 办公用品 / 运输费 / 费用（这些只补单据）；category 可空（肉类 / 蔬菜 / 调料）；qty、unit、factor（1 个 unit = 几个基本单位，主档没有换算时必填）；"
             "unit_price / amount；lot_code、expiry；inventory：doc_only（默认，只补单据：库存已入账或是费用）/ post（库存确实没记，补记变动）；"
             "direction（仅生产耗用：out 领料耗用 默认 / output 产出）；covered_by {type, id} 说明这行已由哪条记录入账。")
 

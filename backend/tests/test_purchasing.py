@@ -169,14 +169,14 @@ def test_PUR_overdue_metric_scan_and_agent(client, login):
     d = call(client, tok, "get_purchase_order", {"po": po["code"]})["structuredContent"]
     assert d["code"] == po["code"] and "can" not in d
     res = call(client, tok, "propose_change", {"target_type": "po", "target_id": po["code"], "source_summary": "供应商邮件：改为 11 月 20 日到",
-                                                "changes": [{"field": "预计到货", "new_value": "2026-11-20"}]})["structuredContent"]
+                                                "changes": [{"field": "预计到货", "new_value": "2099-11-20"}]})["structuredContent"]
     assert res["status"] == "pending_confirmation"
     assert client.get(f"/api/purchasing/pos/{pid}", headers=buyer).json()["expected_date"] == "2026-01-01"
     iid = res["confirm_url"].split("item=")[1]
     cs = client.get(f"/api/ingest/{iid}", headers=buyer).json()["changesets"][0]
     assert client.post(f"/api/changesets/{cs['id']}/apply", json={"accept": ["expected_date"]}, headers=buyer).status_code == 200
     after = client.get(f"/api/purchasing/pos/{pid}", headers=buyer).json()
-    assert after["expected_date"] == "2026-11-20" and after["overdue"] is False
+    assert after["expected_date"] == "2099-11-20" and after["overdue"] is False
 
 
 def test_PUR_settings_only_boss(client, login):
@@ -201,7 +201,7 @@ def test_upgrade_migration_republishes_pages(client, login):
     vs = client.get(f"/api/pages/{pg['id']}/versions", headers=h).json()
     assert vs[0]["version_no"] == before + 1
     layout = client.get(f"/api/pages/{pg['id']}", headers=h).json()["layout"]["modules"]
-    assert layout[3]["type"] == "purchasing" and all(m["hidden"] for m in layout[5:])
+    assert layout[3]["type"] == "purchasing" and layout[4]["type"] == "payables" and all(m["hidden"] for m in layout[6:])
 
 
 # ---------- flexibility: receipts instead of invoices, exceptions, quick purchases ----------
@@ -244,8 +244,14 @@ def test_PUR_quick_purchase_and_after_the_fact_approval(client, login):
     buyer, boss, wh = login("buyer"), login("boss"), login("wh")
     S = {s["code"]: s["id"] for s in master(client, wh)["skus"]}
     before = on_hand(client, wh, "PK-TRAY")
-    r = client.post("/api/purchasing/pos/quick", json={"supplier": "Costco", "lines": [
+    mixed = client.post("/api/purchasing/pos/quick", json={"supplier": "Costco", "lines": [
         {"item_name": "垃圾袋", "unit": "盒", "qty": 3, "unit_price": 12.99},
+        {"sku_id": S["PK-TRAY"], "qty": 5, "unit_price": 11}]}, headers=buyer)
+    assert mixed.status_code == 400 and "不进库存" in mixed.json()["detail"]  # 日常开销不能挂库存商品：拆成两张
+    exp = client.post("/api/purchasing/pos/quick", json={"supplier": "Costco", "lines": [
+        {"item_name": "垃圾袋", "unit": "盒", "qty": 3, "unit_price": 12.99}]}, headers=buyer).json()
+    assert client.get(f"/api/purchasing/pos/{exp['id']}", headers=buyer).json()["lines"][0]["asset_type"] == "生产材料"
+    r = client.post("/api/purchasing/pos/quick", json={"supplier": "Costco", "category": "cogs_vege", "lines": [
         {"sku_id": S["PK-TRAY"], "qty": 5, "unit_price": 11}]}, headers=buyer).json()
     assert r["needs_approval"] is False
     po = client.get(f"/api/purchasing/pos/{r['id']}", headers=buyer).json()

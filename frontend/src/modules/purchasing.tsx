@@ -8,21 +8,74 @@ import { Badge, Empty, Field, Modal, Segmented, Spinner, errMsg, useLoad, useToa
 import { EvidencePanel, PickButtons, UploadQueue, useUploader } from '../components/Evidence'
 import { ScanButton } from '../components/Scan'
 import { Timeline, type ModProps } from './basic'
+import { ASSET_TYPES, PO_CATS, poCat } from './categories'
 
 const money = (n: any) => (n === null || n === undefined ? '—' : `$${Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`)
 const ST_COLOR: Record<string, string> = { draft: 'gray', pending_approval: 'yellow', approved: 'blue', rejected: 'red', ordered: 'blue', partial: 'yellow', received: 'green', closed: 'gray', cancelled: 'gray' }
 const PAY_COLOR: Record<string, string> = { none: 'gray', invoiced: 'blue', paid_pending: 'yellow', reconciled: 'green' }
-const CATS = ['原料包材', '耗材', '设备', '日常用品']
+export const TERMS = [0, 7, 14, 15, 30, 45, 60, 90]
+export const termsLabel = (d: any) => (d === null || d === undefined || d === '' ? '未设账期' : Number(d) === 0 ? '现结' : `Net ${d}`)
+export const BUCKET_COLOR: Record<string, string> = { overdue: 'red', this_week: 'yellow', later: 'blue', waiting: 'gray', no_terms: 'gray', paid: 'green' }
+
+/** 采购分类：五个按钮（三类成本进库存 + 运输费 + 日常开销）。 */
+export function CatButtons({ value, onChange }: { value: string; onChange: (k: string) => void }) {
+  return (
+    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5" role="group" aria-label="采购分类">
+      {PO_CATS.map((c) => (
+        <button key={c.key} type="button" aria-pressed={value === c.key} onClick={() => onChange(c.key)}
+          className={`min-h-11 rounded-lg border px-2 text-left text-sm leading-tight ${value === c.key ? 'border-brand-600 bg-brand-600 text-white' : 'border-slate-200 bg-white'}`}>
+          <span className="block font-medium">{c.short}</span><span className={`block text-[11px] ${value === c.key ? 'text-white/80' : 'text-slate-400'}`}>{c.stock ? '进库存' : '只记钱，不进库存'}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** 账期选择：空 = 用供应商默认（新建时）/ 未设。 */
+function TermsSelect({ value, onChange, emptyLabel = '按供应商默认' }: { value: string; onChange: (v: string) => void; emptyLabel?: string }) {
+  const custom = value !== '' && !TERMS.includes(Number(value))
+  return (
+    <div className="flex gap-2">
+      <select className="input" aria-label="账期" value={custom ? 'custom' : value} onChange={(e) => onChange(e.target.value === 'custom' ? '21' : e.target.value)}>
+        <option value="">{emptyLabel}</option>{TERMS.map((d) => <option key={d} value={String(d)}>{termsLabel(d)}</option>)}<option value="custom">其他天数…</option>
+      </select>
+      {custom && <input className="input w-24" type="number" inputMode="numeric" aria-label="账期天数" value={value} onChange={(e) => onChange(e.target.value)} />}
+    </div>
+  )
+}
+
+/** 一行采购：成本类可选库存商品；运输费 / 日常开销只写品名，日常开销选物资类型。 */
+function LineItem({ cat, l, skus, set, qtyKey }: { cat: string; l: any; skus: any[]; set: (p: any) => void; qtyKey: string }) {
+  const stock = poCat(cat)?.stock
+  return (
+    <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 p-2 sm:grid-cols-[2fr_1.5fr_1fr_1fr]">
+      {stock ? (
+        <select className="input col-span-2 sm:col-span-1" value={l.sku_id} onChange={(e) => set({ sku_id: e.target.value })}>
+          <option value="">不进库存的一行（押金、杂费）</option>
+          {skus.map((s: any) => <option key={s.id} value={s.id}>{skuLabel(s)}</option>)}
+        </select>
+      ) : cat === 'daily_expense' ? (
+        <select className="input col-span-2 sm:col-span-1" aria-label="物资类型" value={l.asset_type || ''} onChange={(e) => set({ asset_type: e.target.value })}>
+          <option value="">物资类型（不选按品名猜）</option>{ASSET_TYPES.map((t) => <option key={t}>{t}</option>)}
+        </select>
+      ) : <div className="col-span-2 flex items-center text-xs text-slate-500 sm:col-span-1">运输费：卡车、物流、3PL 运费</div>}
+      {stock && l.sku_id ? <div className="col-span-2 flex items-center text-xs text-slate-500 sm:col-span-1">收货后自动入库</div>
+        : <input className="input col-span-2 sm:col-span-1" placeholder={cat === 'transportation' ? '如 11/20 冷链送货' : cat === 'daily_expense' ? '品名，如 不锈钢工作台' : '品名'} value={l.item_name} onChange={(e) => set({ item_name: e.target.value })} />}
+      <label><span className="label sm:hidden">数量</span><input className="input" type="number" inputMode="decimal" placeholder="数量" value={l[qtyKey]} onChange={(e) => set({ [qtyKey]: e.target.value })} /></label>
+      <label><span className="label sm:hidden">单价 $</span><input className="input" type="number" inputMode="decimal" placeholder="单价 $" value={l.unit_price} onChange={(e) => set({ unit_price: e.target.value })} /></label>
+    </div>
+  )
+}
 const SIGNOFF = ['签收单', '收据', '到货照片', '发货单']
 
 // ---------------- new PO ----------------
-type LineDraft = { sku_id: string; item_name: string; unit: string; qty_ordered: string; unit_price: string }
-const emptyLine = (): LineDraft => ({ sku_id: '', item_name: '', unit: '', qty_ordered: '', unit_price: '' })
+type LineDraft = { sku_id: string; item_name: string; unit: string; qty_ordered: string; unit_price: string; asset_type?: string }
+const emptyLine = (): LineDraft => ({ sku_id: '', item_name: '', unit: '', qty_ordered: '', unit_price: '', asset_type: '' })
 
 function NewPO({ onClose, onCreated, limit }: { onClose: () => void; onCreated: (id: string) => void; limit: number }) {
   const toast = useToast()
   const master = useLoad(() => get('/api/inv/master'), [])
-  const [f, setF] = useState<any>({ supplier: '', category: '原料包材', warehouse_id: '', expected_date: '', tax: '', freight: '', install_fee: '', note: '' })
+  const [f, setF] = useState<any>({ supplier: '', category: 'cogs_meat', warehouse_id: '', expected_date: '', tax: '', freight: '', install_fee: '', note: '', terms: '' })
   const [lines, setLines] = useState<LineDraft[]>([emptyLine()])
   if (!master.data) return null
   const skus = master.data.skus
@@ -32,9 +85,10 @@ function NewPO({ onClose, onCreated, limit }: { onClose: () => void; onCreated: 
   const save = async () => {
     try {
       const r = await post('/api/purchasing/pos', {
-        ...f, warehouse_id: f.warehouse_id || null, expected_date: f.expected_date || null,
+        ...f, terms: undefined, terms_days: f.terms === '' ? null : Number(f.terms), warehouse_id: f.warehouse_id || null, expected_date: f.expected_date || null,
         tax: Number(f.tax) || 0, freight: Number(f.freight) || 0, install_fee: Number(f.install_fee) || 0,
-        lines: lines.filter((l) => l.qty_ordered).map((l) => ({ sku_id: l.sku_id || null, item_name: l.item_name || null, unit: l.unit || null, qty_ordered: Number(l.qty_ordered), unit_price: Number(l.unit_price) || 0 })),
+        lines: lines.filter((l) => l.qty_ordered).map((l) => ({ sku_id: (poCat(f.category)?.stock && l.sku_id) || null, item_name: l.item_name || null, unit: l.unit || null,
+          qty_ordered: Number(l.qty_ordered), unit_price: Number(l.unit_price) || 0, asset_type: f.category === 'daily_expense' ? l.asset_type || '' : '' })),
       })
       toast(`已创建 ${r.code}（草稿）`); onCreated(r.id)
     } catch (e) { toast(errMsg(e), 'err') }
@@ -43,23 +97,17 @@ function NewPO({ onClose, onCreated, limit }: { onClose: () => void; onCreated: 
     <Modal open onClose={onClose} wide title="新建采购单" footer={<button className="btn-primary" disabled={!f.supplier} onClick={save}>保存草稿</button>}>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="供应商 *"><input className="input" value={f.supplier} onChange={(e) => setF({ ...f, supplier: e.target.value })} /></Field>
-        <Field label="分类"><select className="input" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{CATS.map((c) => <option key={c}>{c}</option>)}</select></Field>
+        <Field label="付款账期"><TermsSelect value={f.terms} onChange={(v) => setF({ ...f, terms: v })} /></Field>
+        <div className="sm:col-span-2"><div className="label">采购分类</div><CatButtons value={f.category} onChange={(k) => setF({ ...f, category: k })} /></div>
         <Field label="收货仓库"><select className="input" value={f.warehouse_id} onChange={(e) => setF({ ...f, warehouse_id: e.target.value })}><option value="">默认（597 主场地）</option>{master.data.warehouses.filter((w: any) => w.tracked).map((w: any) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></Field>
         <Field label="预计到货"><input className="input" type="date" value={f.expected_date} onChange={(e) => setF({ ...f, expected_date: e.target.value })} /></Field>
       </div>
       <div className="mt-4 text-sm font-semibold">采购行</div>
       <div className="mt-2 space-y-2">
         {lines.map((l, i) => (
-          <div key={i} className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 p-2 sm:grid-cols-[2fr_1.5fr_1fr_1fr_auto]">
-            <select className="input col-span-2 sm:col-span-1" value={l.sku_id} onChange={(e) => setLine(i, { sku_id: e.target.value })}>
-              <option value="">非库存品（设备/服务）</option>
-              {skus.map((s: any) => <option key={s.id} value={s.id}>{skuLabel(s)}</option>)}
-            </select>
-            {l.sku_id ? <div className="col-span-2 flex items-center text-xs text-slate-500 sm:col-span-1">收货后自动入库</div>
-              : <input className="input col-span-2 sm:col-span-1" placeholder="品名，如 研磨机" value={l.item_name} onChange={(e) => setLine(i, { item_name: e.target.value })} />}
-            <label><span className="label sm:hidden">数量</span><input className="input" type="number" inputMode="decimal" placeholder="数量" value={l.qty_ordered} onChange={(e) => setLine(i, { qty_ordered: e.target.value })} /></label>
-            <label><span className="label sm:hidden">单价 $</span><input className="input" type="number" inputMode="decimal" placeholder="单价 $" value={l.unit_price} onChange={(e) => setLine(i, { unit_price: e.target.value })} /></label>
-            <button className="btn-ghost col-span-2 sm:col-span-1" aria-label="删除行" onClick={() => setLines(lines.filter((_, j) => j !== i))}><Trash2 size={16} /></button>
+          <div key={i} className="relative">
+            <LineItem cat={f.category} l={l} skus={skus} qtyKey="qty_ordered" set={(p) => setLine(i, p)} />
+            {lines.length > 1 && <button className="btn-ghost btn-sm absolute -right-1 -top-2 bg-white" aria-label="删除行" onClick={() => setLines(lines.filter((_, j) => j !== i))}><Trash2 size={14} /></button>}
           </div>
         ))}
         <button className="btn-ghost btn-sm" onClick={() => setLines([...lines, emptyLine()])}><Plus size={14} />加一行</button>
@@ -80,8 +128,8 @@ function NewPO({ onClose, onCreated, limit }: { onClose: () => void; onCreated: 
 function QuickPurchase({ limit, onClose, onDone, onOpen }: { limit: number; onClose: () => void; onDone: () => void; onOpen: (id: string) => void }) {
   const toast = useToast()
   const master = useLoad(() => get('/api/inv/master'), [])
-  const [f, setF] = useState<any>({ supplier: '', category: '日常用品', tax: '', paid: true, doc_type: 'receipt', doc_no: '', reason: '', note: '' })
-  const [lines, setLines] = useState<any[]>([{ sku_id: '', item_name: '', unit: '件', qty: '', unit_price: '' }])
+  const [f, setF] = useState<any>({ supplier: '', category: 'daily_expense', tax: '', paid: true, doc_type: 'receipt', doc_no: '', reason: '', note: '', terms: '', purchase_date: '' })
+  const [lines, setLines] = useState<any[]>([{ sku_id: '', item_name: '', unit: '件', qty: '', unit_price: '', asset_type: '' }])
   const [done, setDone] = useState<any>(null)
   const [shots, setShots] = useState(0)
   const extra = useCallback(() => ({ target_type: 'po', target_id: done?.id || '', purpose: f.doc_type === 'invoice' ? '发票' : '收据' }), [done, f.doc_type])
@@ -90,13 +138,16 @@ function QuickPurchase({ limit, onClose, onDone, onOpen }: { limit: number; onCl
   const setLine = (i: number, p: any) => setLines(lines.map((l, j) => (i === j ? { ...l, ...p } : l)))
   const save = async () => {
     try {
-      const r = await post('/api/purchasing/pos/quick', { ...f, tax: Number(f.tax) || 0, lines: lines.filter((l) => l.qty).map((l) => ({ sku_id: l.sku_id || null, item_name: l.item_name || null, unit: l.unit || null, qty: Number(l.qty), unit_price: Number(l.unit_price) || 0 })) })
+      const stock = poCat(f.category)?.stock
+      const r = await post('/api/purchasing/pos/quick', { ...f, terms: undefined, terms_days: !f.paid && f.terms !== '' ? Number(f.terms) : null, purchase_date: f.purchase_date || null,
+        tax: Number(f.tax) || 0, lines: lines.filter((l) => l.qty).map((l) => ({ sku_id: (stock && l.sku_id) || null, item_name: l.item_name || null, unit: l.unit || null,
+          qty: Number(l.qty), unit_price: Number(l.unit_price) || 0, asset_type: f.category === 'daily_expense' ? l.asset_type || '' : '' })) })
       setDone(r); onDone()
       toast(r.needs_approval ? `已补录 ${r.code}，超过额度，已提醒老板事后审批` : `已补录 ${r.code}`)
     } catch (e) { toast(errMsg(e), 'err') }
   }
   return (
-    <Modal open onClose={onClose} wide title="补录已完成采购（日常用品、门店现买、紧急采购）"
+    <Modal open onClose={onClose} wide title="补录已完成采购（门店现买、小票、紧急采购）"
       footer={done ? <button className="btn-primary" onClick={() => onOpen(done.id)}>{shots ? '完成，查看采购单' : '稍后再传，查看采购单'}</button>
         : <button className="btn-primary" disabled={!f.supplier || (f.doc_type === 'none' && !f.reason)} onClick={save}>保存</button>}>
       {done ? (
@@ -109,28 +160,22 @@ function QuickPurchase({ limit, onClose, onDone, onOpen }: { limit: number; onCl
         <div className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="在哪买的 *"><input className="input" placeholder="如 Costco、Home Depot" value={f.supplier} onChange={(e) => setF({ ...f, supplier: e.target.value })} /></Field>
-            <Field label="分类"><select className="input" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{CATS.map((c) => <option key={c}>{c}</option>)}</select></Field>
+            <Field label="购买日期"><input className="input" type="date" value={f.purchase_date} onChange={(e) => setF({ ...f, purchase_date: e.target.value })} /></Field>
           </div>
-          {lines.map((l, i) => (
-            <div key={i} className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 p-2 sm:grid-cols-[1.5fr_2fr_1fr_1fr]">
-              <select className="input col-span-2 sm:col-span-1" value={l.sku_id} onChange={(e) => setLine(i, { sku_id: e.target.value })}>
-                <option value="">不入库存</option>{(master.data?.skus || []).map((s: any) => <option key={s.id} value={s.id}>{skuLabel(s)}</option>)}
-              </select>
-              <input className="input col-span-2 sm:col-span-1" placeholder={l.sku_id ? '（品名取自 SKU）' : '品名，如 垃圾袋'} disabled={!!l.sku_id} value={l.item_name} onChange={(e) => setLine(i, { item_name: e.target.value })} />
-              <label><span className="label">数量</span><input className="input" type="number" inputMode="decimal" placeholder="数量" value={l.qty} onChange={(e) => setLine(i, { qty: e.target.value })} /></label>
-              <label><span className="label">单价 $</span><input className="input" type="number" inputMode="decimal" placeholder="单价 $" value={l.unit_price} onChange={(e) => setLine(i, { unit_price: e.target.value })} /></label>
-            </div>
-          ))}
-          <button className="btn-ghost btn-sm" onClick={() => setLines([...lines, { sku_id: '', item_name: '', unit: '件', qty: '', unit_price: '' }])}><Plus size={14} />加一行</button>
+          <div><div className="label">采购分类</div><CatButtons value={f.category} onChange={(k) => setF({ ...f, category: k })} /></div>
+          <p className="text-xs text-slate-500">一张小票里既有肉菜调料又有物资（手套、工具）时，分两次记：先选成本类记货品，再选日常开销记物资。ChatGPT 录小票会自动拆。</p>
+          {lines.map((l, i) => <LineItem key={i} cat={f.category} l={l} skus={master.data?.skus || []} qtyKey="qty" set={(p) => setLine(i, p)} />)}
+          <button className="btn-ghost btn-sm" onClick={() => setLines([...lines, { sku_id: '', item_name: '', unit: '件', qty: '', unit_price: '', asset_type: '' }])}><Plus size={14} />加一行</button>
           <div className="grid grid-cols-2 gap-2">
             <Field label="税 $"><input className="input" type="number" inputMode="decimal" value={f.tax} onChange={(e) => setF({ ...f, tax: e.target.value })} /></Field>
             <Field label="付款"><select className="input" value={f.paid ? '1' : '0'} onChange={(e) => setF({ ...f, paid: e.target.value === '1' })}><option value="1">已付款</option><option value="0">未付款（挂账）</option></select></Field>
           </div>
+          {!f.paid && <Field label="付款账期（从购买日期起算）"><TermsSelect value={f.terms} onChange={(v) => setF({ ...f, terms: v })} /></Field>}
           <Field label="票据"><Segmented value={f.doc_type} onChange={(k) => setF({ ...f, doc_type: k })} items={[{ key: 'receipt', label: '收据' }, { key: 'invoice', label: '发票' }, { key: 'none', label: '无票据' }]} /></Field>
           {f.doc_type === 'none' && <input className="input" placeholder="没有票据的原因 *（会留例外标签）" value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} />}
           <div className="rounded-lg bg-slate-50 p-3 text-sm">合计 <b className="text-lg">{money(total)}</b>
             {total > limit ? <span className="ml-2 text-amber-700">超过审批额度 {money(limit)}：照常记录，老板会收到事后审批</span> : <span className="ml-2 text-slate-500">额度内，无需审批</span>}</div>
-          <p className="text-xs text-slate-400">货已到手：选了 SKU 的行会直接入库；保存后拍收据即可。</p>
+          <p className="text-xs text-slate-400">货已到手：成本类里选了商品的行直接入库；运输费、日常开销只记钱。保存后拍收据即可。</p>
         </div>
       )}
     </Modal>
@@ -242,7 +287,8 @@ function Approval({ po, reload }: { po: any; reload: () => void }) {
 
 function InvoicePay({ po, reload }: { po: any; reload: () => void }) {
   const toast = useToast()
-  const [inv, setInv] = useState({ type: po.doc_type || 'invoice', no: po.invoice_no || '', amount: po.invoice_amount ?? '', reason: '' })
+  const [inv, setInv] = useState({ type: po.doc_type || 'invoice', no: po.invoice_no || '', amount: po.invoice_amount ?? '', reason: '', date: po.invoice_date || '' })
+  const [paidOn, setPaidOn] = useState('')
   const [note, setNote] = useState('')
   const [payExc, setPayExc] = useState('')
   const m = po.match
@@ -264,18 +310,22 @@ function InvoicePay({ po, reload }: { po: any; reload: () => void }) {
             <input className="input" placeholder={inv.type === 'invoice' ? '发票号 *' : '票据号（可空）'} value={inv.no} onChange={(e) => setInv({ ...inv, no: e.target.value })} />
             <input className="input" type="number" inputMode="decimal" placeholder="金额 $" value={inv.amount} onChange={(e) => setInv({ ...inv, amount: e.target.value })} />
             <button className="btn-secondary" disabled={(inv.type === 'invoice' && !inv.no) || inv.amount === '' || (inv.type === 'none' && !inv.reason)}
-              onClick={() => act('invoice', { doc_type: inv.type, invoice_no: inv.no, invoice_amount: Number(inv.amount), reason: inv.reason })}>登记</button>
+              onClick={() => act('invoice', { doc_type: inv.type, invoice_no: inv.no, invoice_amount: Number(inv.amount), reason: inv.reason, invoice_date: inv.date || null })}>登记</button>
           </div>
+          {inv.type !== 'none' && <label className="block text-xs text-slate-500">票据日期（账期从这天起算）<input className="input mt-1" type="date" value={inv.date} onChange={(e) => setInv({ ...inv, date: e.target.value })} /></label>}
           {inv.type === 'none' && <input className="input" placeholder="没有票据的原因 *（会留例外标签）" value={inv.reason} onChange={(e) => setInv({ ...inv, reason: e.target.value })} />}
         </div>
       )}
       <EvidencePanel targetType="po" targetId={po.id} purposes={['发票', '收据', '付款证明', '报价', '采购单PDF', '验收照片']} compact onChange={reload} />
       <div className="flex flex-wrap gap-2">
         {['none', 'invoiced'].includes(po.payment_status) && (po.can.manage || po.can.reconcile) && (
-          po.evidence.payment_proof
-            ? <button className="btn-secondary" onClick={() => act('payment', { status: 'paid_pending' })}>登记已付款</button>
-            : <div className="flex w-full gap-2"><input className="input" placeholder="没有付款凭证？写原因（如现金）" value={payExc} onChange={(e) => setPayExc(e.target.value)} />
-                <button className="btn-secondary shrink-0" disabled={!payExc.trim()} onClick={() => act('payment', { status: 'paid_pending', exception_reason: payExc })}>例外登记已付款</button></div>
+          <div className="w-full space-y-2">
+            <label className="block text-xs text-slate-500">付款日期（不填 = 今天）<input className="input mt-1" type="date" value={paidOn} onChange={(e) => setPaidOn(e.target.value)} /></label>
+            {po.evidence.payment_proof
+              ? <button className="btn-secondary" onClick={() => act('payment', { status: 'paid_pending', paid_on: paidOn || null })}>登记已付款</button>
+              : <div className="flex w-full gap-2"><input className="input" placeholder="没有付款凭证？写原因（如现金）" value={payExc} onChange={(e) => setPayExc(e.target.value)} />
+                  <button className="btn-secondary shrink-0" disabled={!payExc.trim()} onClick={() => act('payment', { status: 'paid_pending', exception_reason: payExc, paid_on: paidOn || null })}>例外登记已付款</button></div>}
+          </div>
         )}
         {po.payment_status === 'paid_pending' && po.can.reconcile && (
           <div className="w-full space-y-2">
@@ -318,6 +368,41 @@ function ReceiptCard({ r, po, reload }: { r: any; po: any; reload: () => void })
   )
 }
 
+/** 账期与应付日：可改账期、人工指定应付日（和供应商谈了延期）。 */
+function TermsRow({ po, reload }: { po: any; reload: () => void }) {
+  const toast = useToast()
+  const [edit, setEdit] = useState(false)
+  const [t, setT] = useState(po.terms_days === null ? '' : String(po.terms_days))
+  const [due, setDue] = useState(po.manual_due ? po.due_date || '' : '')
+  const [saveDefault, setSaveDefault] = useState(false)
+  const save = async () => {
+    try {
+      await patch(`/api/purchasing/pos/${po.id}`, { version: po.version, ...(t === '' ? { clear_terms: true } : { terms_days: Number(t) }), due_date: due })
+      if (saveDefault) await put('/api/purchasing/supplier-terms', { supplier: po.supplier, days: t === '' ? null : Number(t) })
+      setEdit(false); reload()
+    } catch (e) { toast(errMsg(e), 'err') }
+  }
+  const paid = po.bucket === 'paid'
+  if (edit) return (
+    <div className="space-y-2">
+      <TermsSelect value={t} onChange={setT} emptyLabel="未设账期" />
+      <label className="block text-xs text-slate-500">人工指定应付日（可空，空 = 按账期算）<input className="input mt-1" type="date" value={due} onChange={(e) => setDue(e.target.value)} /></label>
+      <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={saveDefault} onChange={(e) => setSaveDefault(e.target.checked)} />以后「{po.supplier}」都用这个账期</label>
+      <div className="flex gap-2"><button className="btn-primary btn-sm" onClick={save}>保存</button><button className="btn-ghost btn-sm" onClick={() => setEdit(false)}>取消</button></div>
+    </div>
+  )
+  return (
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <span>{po.terms_label}</span>
+      {po.due_date && <span className={po.bucket === 'overdue' ? 'font-semibold text-red-600' : ''}>应付 {po.due_date}{!paid && po.days_left !== null && `（${po.days_left < 0 ? `逾期 ${-po.days_left} 天` : po.days_left === 0 ? '今天' : `还有 ${po.days_left} 天`}）`}</span>}
+      {!po.due_date && po.bucket === 'waiting' && <span className="text-xs text-slate-400">开票或到货后起算</span>}
+      {paid && <Badge color="green">已付{po.paid_on ? ` ${po.paid_on}` : ''}</Badge>}
+      {po.due_how && <span className="text-xs text-slate-400">{po.due_how}</span>}
+      {po.can.manage && !paid && <button className="btn-ghost btn-sm text-brand-700" onClick={() => setEdit(true)}>修改</button>}
+    </span>
+  )
+}
+
 export function PODetail({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
   const toast = useToast()
   const { data: po, reload: r0 } = useLoad(() => get(`/api/purchasing/pos/${id}`), [id])
@@ -334,7 +419,8 @@ export function PODetail({ id, onClose, onChanged }: { id: string; onClose: () =
     <Modal open onClose={onClose} wide title={<span className="flex flex-wrap items-center gap-2">{po.code}<Badge color={ST_COLOR[po.status]}>{po.status_label}</Badge>{po.overdue && <Badge color="red">逾期</Badge>}</span>}>
       <div className="space-y-4 pb-16 sm:pb-0">
         <dl className="kv">
-          <dt>供应商</dt><dd className="font-medium">{po.supplier} <span className="text-xs text-slate-400">{po.category}</span></dd>
+          <dt>供应商</dt><dd className="font-medium">{po.supplier} <Badge color={po.stock ? 'green' : 'gray'}>{po.category_label}</Badge></dd>
+          <dt>账期</dt><dd><TermsRow po={po} reload={reload} /></dd>
           <dt>金额</dt><dd><b>{money(po.total)}</b> <span className="text-xs text-slate-400">含税 {money(po.tax)} 运 {money(po.freight)} 装 {money(po.install_fee)}</span></dd>
           {!po.quick && <><dt>预计到货</dt><dd>{eta !== null ? (
             <span className="flex gap-2"><input className="input" type="date" value={eta} onChange={(e) => setEta(e.target.value)} /><button className="btn-primary btn-sm" onClick={saveEta}>保存</button></span>
@@ -357,7 +443,7 @@ export function PODetail({ id, onClose, onChanged }: { id: string; onClose: () =
           <div className="space-y-2">
             {po.lines.map((l: any) => (
               <div key={l.id} className="rounded-lg border border-slate-200 p-2 text-sm">
-                <div className="flex flex-wrap items-baseline gap-x-2"><span className="font-medium">{l.item_name}</span><span className="text-xs text-slate-400">{l.sku_code || '非库存'} · {money(l.unit_price)}/{l.unit}</span><span className="ml-auto font-semibold">{money(l.amount)}</span></div>
+                <div className="flex flex-wrap items-baseline gap-x-2"><span className="font-medium">{l.item_name}</span><span className="text-xs text-slate-400">{l.sku_code || '非库存'} · {money(l.unit_price)}/{l.unit}</span>{po.category === 'daily_expense' && <Badge color={l.asset_type ? 'purple' : 'gray'}>{l.asset_type || '物资待分类'}</Badge>}<span className="ml-auto font-semibold">{money(l.amount)}</span></div>
                 <div className="mt-1 grid grid-cols-4 gap-1 text-center text-xs">
                   {[['订购', l.qty_ordered], ['已收', l.qty_received], ['拒收', l.qty_rejected], ['未到', l.open_qty]].map(([k, v]: any) => (
                     <div key={k} className="rounded bg-slate-50 py-1"><div className="text-slate-400">{k}</div><div className={`font-semibold ${k === '拒收' && v > 0 ? 'text-red-600' : ''}`}>{num(v)}</div></div>
@@ -437,7 +523,8 @@ export function PurchasingModule({ preview }: ModProps) {
               <span className="ml-auto font-semibold">{money(p.total)}</span>
             </div>
             <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-slate-500">
-              <span>{p.supplier}</span><span>{p.category}</span>{!p.quick && <span>预计 {p.expected_date || '未定'}</span>}<span>{p.payment_label}</span>
+              <span>{p.supplier}</span><span>{p.category_label || p.category}</span>{!p.quick && <span>预计 {p.expected_date || '未定'}</span>}<span>{p.payment_label}</span>
+              {p.due_date && p.bucket !== 'paid' && <span className={p.bucket === 'overdue' ? 'font-semibold text-red-600' : ''}>应付 {p.due_date}</span>}
             </div>
             {['ordered', 'partial', 'received'].includes(p.status) && <div className="mt-2 h-1.5 overflow-hidden rounded bg-slate-100"><div className="h-full bg-brand-500" style={{ width: `${p.received_pct}%` }} /></div>}
           </button>
@@ -454,7 +541,7 @@ export function PurchasingModule({ preview }: ModProps) {
 // ---------------- requisitions & quotes ----------------
 function ReqForm({ initial, title, onClose, onSave }: { initial?: any; title: string; onClose: () => void; onSave: (body: any) => Promise<void> }) {
   const master = useLoad(() => get('/api/inv/master'), [])
-  const [f, setF] = useState<any>(initial || { title: '', category: '原料包材', margin_pct: '15', note: '', lines: [{ sku_id: '', item_name: '', base_qty: '', unit: '箱' }] })
+  const [f, setF] = useState<any>(initial || { title: '', category: 'cogs_meat', margin_pct: '15', note: '', lines: [{ sku_id: '', item_name: '', base_qty: '', unit: '箱' }] })
   const setLine = (i: number, p: any) => setF({ ...f, lines: f.lines.map((l: any, j: number) => (i === j ? { ...l, ...p } : l)) })
   const skus = master.data?.skus || []
   const save = () => onSave({
@@ -465,7 +552,7 @@ function ReqForm({ initial, title, onClose, onSave }: { initial?: any; title: st
     <Modal open onClose={onClose} wide title={title} footer={<button className="btn-primary" onClick={save}>保存</button>}>
       <div className="grid gap-3 sm:grid-cols-3">
         {!initial && <Field label="需求名称"><input className="input" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>}
-        {!initial && <Field label="分类"><select className="input" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{CATS.map((c) => <option key={c}>{c}</option>)}</select></Field>}
+        {!initial && <Field label="分类"><select className="input" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{PO_CATS.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}</select></Field>}
         <Field label="采购余量 %" hint="余量只影响采购数量，不改配方"><input className="input" type="number" inputMode="decimal" value={f.margin_pct} onChange={(e) => setF({ ...f, margin_pct: e.target.value })} /></Field>
       </div>
       <div className="mt-3 space-y-2">
@@ -586,7 +673,7 @@ export function RequisitionsModule({ preview }: ModProps) {
         {(list.data || []).map((r: any) => (
           <button key={r.id} onClick={() => open(r.id)} className="block w-full rounded-lg border border-slate-200 p-3 text-left active:bg-slate-50 sm:hover:bg-slate-50">
             <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{r.title}</span><Badge color={r.status === 'open' ? 'blue' : 'gray'}>{({ open: '询价中', ordered: '已下单', closed: '已关闭', cancelled: '已取消' } as any)[r.status]}</Badge></div>
-            <div className="mt-1 text-xs text-slate-500">{r.code} · {r.category} · 当前 v{r.version_no}（余量 {r.margin_pct}%）· 报价 {r.quotes} 份</div>
+            <div className="mt-1 text-xs text-slate-500">{r.code} · {r.category_label || r.category} · 当前 v{r.version_no}（余量 {r.margin_pct}%）· 报价 {r.quotes} 份</div>
           </button>
         ))}
         {list.data && !list.data.length && <Empty />}

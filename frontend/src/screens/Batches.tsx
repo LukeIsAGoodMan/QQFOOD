@@ -4,7 +4,7 @@ import { ApiError, get, post } from '../lib/api'
 import { dt, skuLabel } from '../lib/fmt'
 import { Badge, Empty, Field, Spinner, errMsg, useLoad, useToast } from '../components/ui'
 import { EvidencePanel } from '../components/Evidence'
-import { FOOD } from '../modules/categories'
+import { ASSET_TYPES, PO_CATS } from '../modules/categories'
 
 const ACTION: Record<string, [string, string]> = {
   new: ['新增', 'green'], update: ['修改', 'blue'], set: ['设定数量', 'blue'], unchanged: ['无变化', 'gray'],
@@ -28,7 +28,7 @@ export function BatchDetail({ id, onChanged }: { id: string; onChanged: () => vo
   const { data: b, reload } = useLoad(() => get(`/api/batches/${id}`), [id])
   const [sel, setSel] = useState<Set<number>>(new Set())
   const [only, setOnly] = useState<'all' | 'issues'>('all')
-  const [ov, setOv] = useState<Record<number, { sku_id?: string; factor?: string; expense?: boolean; self_qty?: string }>>({})
+  const [ov, setOv] = useState<Record<number, { sku_id?: string; factor?: string; expense?: boolean; self_qty?: string; category?: string; asset_type?: string }>>({})
   const [reason, setReason] = useState('')
   const [askReason, setAskReason] = useState(false)
   const [fill, setFill] = useState<string | null>(null)
@@ -40,9 +40,9 @@ export function BatchDetail({ id, onChanged }: { id: string; onChanged: () => vo
   const open = b.status === 'proposed'
   const toggle = (i: number) => { const n = new Set(sel); n.has(i) ? n.delete(i) : n.add(i); setSel(n) }
   const apply = async () => {
-    const overrides = Object.fromEntries(Object.entries(ov).filter(([, v]) => v.sku_id || v.expense || (v.self_qty ?? '') !== '').map(([k, v]) => [k, {
+    const overrides = Object.fromEntries(Object.entries(ov).filter(([, v]) => v.sku_id || v.expense !== undefined || v.category || v.asset_type !== undefined).map(([k, v]) => [k, {
       sku_id: v.expense ? undefined : v.sku_id || undefined, factor: v.factor ? Number(v.factor) : undefined, expense: v.expense || undefined,
-      self_qty: (v.self_qty ?? '') !== '' ? Number(v.self_qty) : undefined }]))
+      category: v.category || undefined, asset_type: v.expense ? v.asset_type || undefined : undefined }]))
     try {
       const r = await post(`/api/batches/${id}/apply`, { selected: [...sel], overrides, shortfall_reason: reason, fill_order_id: fill })
       toast(r.result.po_code ? `已建采购记录 ${r.result.po_code}${r.result.needs_approval ? '（超额度，待老板事后审批）' : ''}` : r.result.fill_notes ? `已补到 ${r.result.order_code}` : r.result.order_code ? `已建订单 ${r.result.order_code}` : r.result.transfer_code ? `已建调入单 ${r.result.transfer_code}` : `已应用 ${r.result.applied.length} 行`); reload(); onChanged()
@@ -197,32 +197,39 @@ export function ResetDemo() {
   )
 }
 
-/** 采购小票的一行：选商品 / 标费用（不入库）/ 转卖商品里拆出自用的部分。 */
+/** 采购小票的一行：选商品（进库存，记哪类成本）/ 标费用（运输费或日常开销，不入库，日常开销选物资类型）。 */
 function PurchaseRowControls({ r, v, skus, onChange }: { r: any; v: any; skus: any[]; onChange: (v: any) => void }) {
   const skuId = v.sku_id || r.sku_id
   const sku = skus.find((s: any) => s.id === skuId)
   const expense = v.expense ?? r.action === 'expense'
-  const canSplit = !expense && sku && FOOD.has(sku.category) && (sku.usage || 'resale') === 'resale'
+  const skuCat = sku && ({ 肉类: 'cogs_meat', 蔬菜: 'cogs_vege', 调料: 'cogs_seasoning' } as any)[sku.category]
+  const cat = v.category || (expense ? (r.action === 'expense' ? r.category : '') || 'daily_expense' : r.action === 'stock' ? r.category || skuCat || '' : skuCat || '')
+  const asset = v.asset_type ?? (r.action === 'expense' ? r.asset_type || '' : '')
   return (
     <div className="mt-2 space-y-1.5" onClick={(e) => e.preventDefault()}>
       <div className="flex flex-wrap gap-1.5">
-        <button type="button" aria-pressed={!expense} onClick={() => onChange({ ...v, expense: false })}
-          className={`min-h-9 rounded-full border px-3 text-xs ${!expense ? 'border-brand-600 bg-brand-600 text-white' : 'border-slate-200'}`}>入库</button>
-        <button type="button" aria-pressed={expense} onClick={() => onChange({ ...v, expense: true })}
-          className={`min-h-9 rounded-full border px-3 text-xs ${expense ? 'border-slate-600 bg-slate-600 text-white' : 'border-slate-200'}`}>不入库（费用）</button>
+        <button type="button" aria-pressed={!expense} onClick={() => onChange({ ...v, expense: false, category: undefined })}
+          className={`min-h-9 rounded-full border px-3 text-xs ${!expense ? 'border-brand-600 bg-brand-600 text-white' : 'border-slate-200'}`}>入库（货品）</button>
+        <button type="button" aria-pressed={expense} onClick={() => onChange({ ...v, expense: true, category: undefined })}
+          className={`min-h-9 rounded-full border px-3 text-xs ${expense ? 'border-slate-600 bg-slate-600 text-white' : 'border-slate-200'}`}>不入库（费用 / 物资）</button>
       </div>
       {!expense && (
         <select className="input" value={skuId || ''} onChange={(e) => onChange({ ...v, sku_id: e.target.value, expense: false })}>
           <option value="">选我们的商品（确认后记住这家店的叫法）</option>
-          {skus.map((s: any) => <option key={s.id} value={s.id}>{skuLabel(s)}{s.usage === 'production' ? '（自用）' : ''}</option>)}
+          {skus.map((s: any) => <option key={s.id} value={s.id}>{skuLabel(s)}</option>)}
         </select>
       )}
-      {canSplit && (
-        <label className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
-          <span className="shrink-0">其中自用（腌制 / 切配）</span>
-          <input className="input w-20" type="number" inputMode="decimal" placeholder={String(r.self_qty || 0)} value={v.self_qty ?? ''} onChange={(e) => onChange({ ...v, self_qty: e.target.value })} />
-          <span className="shrink-0">{sku.base_unit}，其余转卖</span>
-        </label>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="记哪类">
+        {PO_CATS.filter((c) => c.stock === !expense).map((c) => (
+          <button key={c.key} type="button" aria-pressed={cat === c.key} onClick={() => onChange({ ...v, category: c.key })}
+            className={`min-h-9 rounded-full border px-3 text-xs ${cat === c.key ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-200'}`}>{c.short}</button>
+        ))}
+        {!expense && !cat && <span className="self-center text-xs text-amber-700">选记哪类成本</span>}
+      </div>
+      {expense && cat === 'daily_expense' && (
+        <select className="input" aria-label="物资类型" value={asset} onChange={(e) => onChange({ ...v, asset_type: e.target.value })}>
+          <option value="">物资类型（可以之后再补）</option>{ASSET_TYPES.map((t) => <option key={t}>{t}</option>)}
+        </select>
       )}
     </div>
   )

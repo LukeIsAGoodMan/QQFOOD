@@ -118,7 +118,7 @@ let exceptionTaskId
   await page.goto(`${BASE}/p/${inv.id}`); await page.waitForTimeout(900)
   await page.locator('button', { hasText: '收货' }).first().tap(); await page.waitForTimeout(400)
   const dlg = page.locator('div[role=dialog]')
-  await dlg.locator('select').first().selectOption({ label: '示例 包装托盘' })
+  await dlg.locator('select').first().selectOption({ label: '示例 洋葱' })
   await dlg.locator('input[type=number]').first().fill('12')
   await dlg.locator('label:has-text("批次") input').fill('MOB-LOT-1')
   await checkLayout(page, '收货弹窗')
@@ -283,7 +283,7 @@ let exceptionTaskId
   await buyer.goto(`${BASE}/purchasing`); await buyer.waitForTimeout(1200)
   await checkLayout(buyer, '采购页')
   await shot(buyer, 'pur-01-page')
-  await buyer.locator('button', { hasText: '原料包材询价（示例）' }).tap(); await buyer.waitForTimeout(900)
+  await buyer.locator('button', { hasText: '原料询价（示例）' }).tap(); await buyer.waitForTimeout(900)
   await checkLayout(buyer, '需求与报价对比')
   await shot(buyer, 'pur-02-quotes')
   await buyer.locator('button', { hasText: '选这家，生成采购单' }).first().tap(); await buyer.waitForTimeout(1200)
@@ -359,15 +359,15 @@ let exceptionTaskId
   await admin.context().close()
 }
 
-// ---------- 9. 多伦多调入（不走采购）：手机新建调入（对方已发出→在途）→ 到货签收 ----------
+// ---------- 9. 多伦多转运订单（不走采购，只记数量）：手机新建转运订单（对方已发出→在途）→ 到货签收 ----------
 {
   const admin = await login('admin')
   const row = async () => (await api(admin, '/api/inv/stock')).rows.find((r) => r.sku_code === 'RM-SPICE' && r.warehouse.includes('597')) || { on_hand: 0, in_transit: 0 }
   const before = await row()
   await admin.goto(`${BASE}/inventory`); await admin.waitForTimeout(1200)
-  await admin.locator('button', { hasText: '新建调拨 / 调入' }).tap(); await admin.waitForTimeout(500)
+  await admin.locator('button', { hasText: '新建调拨 / 转运订单' }).tap(); await admin.waitForTimeout(500)
   const dlg = admin.locator('div[role=dialog]')
-  ok('默认从多伦多/温哥华调入', (await dlg.locator('div.font-semibold').first().textContent())?.includes('调入'))
+  ok('默认从多伦多/温哥华转运', (await dlg.locator('div.font-semibold').first().textContent())?.includes('转运'))
   await dlg.locator('select').nth(2).selectOption({ label: '示例 香料包' })
   await dlg.locator('input[placeholder^="Lot"]').fill('TOR-S-01')
   await dlg.locator('input[placeholder="数量"]').fill('30')
@@ -376,7 +376,7 @@ let exceptionTaskId
   await dlg.locator('button', { hasText: '保存' }).tap(); await admin.waitForTimeout(900)
   const mid = await row()
   ok('调入保存后直接在途，不扣来源地', mid.in_transit === before.in_transit + 30 && mid.on_hand === before.on_hand, `在途 ${before.in_transit}→${mid.in_transit}`)
-  await admin.locator('button:has(span.font-mono):has-text("调入")').first().tap(); await admin.waitForTimeout(800)
+  await admin.locator('button:has(span.font-mono):has-text("转运")').first().tap(); await admin.waitForTimeout(800)
   await admin.locator('div[role=dialog] button', { hasText: '现场签收' }).tap(); await admin.waitForTimeout(300)
   await admin.locator('div[role=dialog] input[placeholder="实收"]:visible').fill('30')
   await shot(admin, 'inb-02-receive')
@@ -577,12 +577,12 @@ let exceptionTaskId
   // 先送货（没有 PO、没有大统华 Item#）→ PO 到了，确认页提示“补到之前那张送货单”
   const tnt = (await api(page, '/api/orders/customers')).find((c) => c.code === 'TNT')
   const early = await call('/api/orders', { customer_id: tnt.id, site_id: tnt.sites[0].id, required_date: '2026-11-09',
-    lines: [{ description: '示例 包装托盘', unit: '箱', qty: 2, sku_id: S['PK-TRAY'] }] })
+    lines: [{ description: '示例 洋葱', unit: '箱', qty: 2, sku_id: S['PK-TRAY'] }] })
   await page.goto(`${BASE}/orders?so=${early.id}`); await page.waitForTimeout(1200)
   ok('没有 PO 的送货单可以录入，显示「PO 待补」', await page.locator('div[role=dialog] >> text=PO 待补').count() > 0 && await page.locator('div[role=dialog] button', { hasText: '补 PO 号' }).count() === 1)
   await checkLayout(page, '订单详情（PO 待补）')
   const pb = await call('/api/batches', { kind: 'order', meta: { customer: 'TNT', site: 'Chino Hills', po_no: '623039999', po_date: '2026-11-08' }, source_note: 'PO 到了',
-    rows: [{ item_no: '520001', description: 'PACKING TRAY 示例 包装托盘', unit: 'case', qty: 2, price: 12 }] })
+    rows: [{ item_no: '520001', description: 'PACKING TRAY 示例 洋葱', unit: 'case', qty: 2, price: 12 }] })
   await page.goto(`${BASE}/ingest?batch=${pb.id}`); await page.waitForTimeout(1200)
   ok('PO 确认页提示补到之前的送货单', await page.locator('text=这张 PO 是给它补的吗').count() > 0)
   await checkLayout(page, 'PO 补到送货单')
@@ -593,27 +593,27 @@ let exceptionTaskId
   await page.context().close()
 }
 
-// ---------- 14. 库存分类：干货/冻货/原料肉/原料菜/生产用品/公司用品/生产机器 → 按分类筛选 → 未分类的点一下补上 ----------
+// ---------- 14. 库存分类：肉类 / 蔬菜 / 调料 → 按分类筛选 → 未分类的点一下补上 ----------
 {
   const page = await login('admin')
   const call = (path, body, method = 'POST') => page.evaluate(async ([p, b, m]) => (await fetch(p, { method: m, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('qq_token') }, body: b ? JSON.stringify(b) : undefined })).json(), [path, body, method])
-  const glove = await call('/api/inv/skus', { name: '示例 一次性手套', base_unit: '盒' })
+  const glove = await call('/api/inv/skus', { name: '示例 冻虾仁', base_unit: '盒' })
   await page.goto(`${BASE}/inventory`); await page.waitForTimeout(1500)
   const visible = (txt) => page.evaluate((t) => [...document.querySelectorAll('main *')].filter((e) => e.children.length === 0 && e.textContent.trim() === t && e.offsetParent !== null).length, txt)
-  ok('库存页有分类筛选', await page.locator('[aria-label="按分类筛选"] button', { hasText: '冻货' }).count() === 1 && await page.locator('[aria-label="按分类筛选"] button', { hasText: '干货' }).count() === 1)
-  await page.locator('[aria-label="按分类筛选"] button', { hasText: '冻货' }).tap(); await page.waitForTimeout(400)
-  ok('点「冻货」只看冻货', await visible('示例 切粒鸡丁') > 0 && await visible('示例 成品汤料') === 0)
+  ok('库存页有分类筛选', await page.locator('[aria-label="按分类筛选"] button', { hasText: '肉类' }).count() === 1 && await page.locator('[aria-label="按分类筛选"] button', { hasText: '调料' }).count() === 1)
+  await page.locator('[aria-label="按分类筛选"] button', { hasText: '肉类' }).tap(); await page.waitForTimeout(400)
+  ok('点「肉类」只看肉类', await visible('示例 切粒鸡丁') > 0 && await visible('示例 成品汤料') === 0)
   await checkLayout(page, '库存按分类筛选')
   await shot(page, 'cat-01-filter')
   ok('有未分类商品时提示去分类', await page.locator('button', { hasText: '还没分类' }).count() === 1)
   await page.locator('button', { hasText: '还没分类' }).tap(); await page.waitForTimeout(600)
   const dlg = page.locator('div[role=dialog]').last()
-  const card = dlg.locator('[role=group][aria-label="示例 一次性手套"]')
+  const card = dlg.locator('[role=group][aria-label="示例 冻虾仁"]')
   await checkLayout(page, '整理分类')
   await shot(page, 'cat-02-classify')
-  await card.locator('button', { hasText: '生产用品' }).tap(); await page.waitForTimeout(700)
+  await card.locator('button', { hasText: '肉类' }).tap(); await page.waitForTimeout(700)
   const after = (await api(page, '/api/inv/master')).skus.find((s) => s.id === glove.id)
-  ok('点一下就归类保存', after?.category === '生产用品', after?.category)
+  ok('点一下就归类保存', after?.category === '肉类', after?.category)
   await dlg.locator('button', { hasText: '完成' }).tap(); await page.waitForTimeout(800)
   await page.context().close()
 }
@@ -653,13 +653,13 @@ let exceptionTaskId
   const dlg = page.locator('div[role=dialog]').last()
   // 新建
   await dlg.locator('button', { hasText: '新建商品' }).tap(); await page.waitForTimeout(400)
-  await dlg.locator('label:has-text("品名") input').fill('示例 圆罐内托')
-  await dlg.locator('button', { hasText: '生产用品' }).tap()
+  await dlg.locator('label:has-text("品名") input').fill('示例 青蒜')
+  await dlg.locator('button', { hasText: '蔬菜' }).tap()
   await checkLayout(page, '新建商品')
   await shot(page, 'sku-01-new')
   await dlg.locator('button', { hasText: '保存' }).tap(); await page.waitForTimeout(900)
-  const nw = (await api(page, '/api/inv/master')).skus.find((s) => s.name === '示例 圆罐内托')
-  ok('手机上新建商品（自动编号、分类）', nw?.category === '生产用品' && /^QQ-/.test(nw?.code || ''), nw?.code)
+  const nw = (await api(page, '/api/inv/master')).skus.find((s) => s.name === '示例 青蒜')
+  ok('手机上新建商品（自动编号、分类）', nw?.category === '蔬菜' && /^QQ-/.test(nw?.code || ''), nw?.code)
   await dlg.locator('button[aria-label="返回列表"]').tap(); await page.waitForTimeout(400)
   // 合并
   await dlg.locator('input[type=search]').fill('三樱'); await page.waitForTimeout(300)
@@ -704,7 +704,7 @@ let exceptionTaskId
   await boss.context().close()
 }
 
-// ---------- 18. 采购小票：ChatGPT 读小票 → 手机确认（不认识的标费用、香料拆出自用）→ 采购记录 + 入库 ----------
+// ---------- 18. 采购小票：ChatGPT 读小票 → 手机确认（调料入库一份库存，纸巾标日常开销 · 办公用品）→ 按类拆成两张采购单 ----------
 {
   const page = await login('admin')
   const call = (path, body, method = 'POST') => page.evaluate(async ([p, b, m]) => (await fetch(p, { method: m, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('qq_token') }, body: b ? JSON.stringify(b) : undefined })).json(), [path, body, method])
@@ -715,8 +715,9 @@ let exceptionTaskId
            { party_name: 'KS PAPER TOWEL', qty: 1, amount: 20 }] })
   await page.goto(`${BASE}/ingest?batch=${bt.id}`); await page.waitForTimeout(1200)
   ok('小票确认页显示商家、金额、付款', await page.locator('text=Costco').count() > 0 && await page.locator('text=$70.00').count() > 0)
-  await page.locator('label', { hasText: 'KS PAPER TOWEL' }).locator('button', { hasText: '不入库（费用）' }).tap(); await page.waitForTimeout(300)
-  await page.locator('label', { hasText: 'FIVE SPICE PWD' }).locator('input[type=number]').fill('4')
+  await page.locator('label', { hasText: 'KS PAPER TOWEL' }).locator('button', { hasText: '不入库（费用 / 物资）' }).tap(); await page.waitForTimeout(300)
+  await page.locator('label', { hasText: 'KS PAPER TOWEL' }).locator('select[aria-label="物资类型"]').selectOption('办公用品')
+  ok('货品行显示记哪类成本（调料成本）', await page.locator('label', { hasText: 'FIVE SPICE PWD' }).locator('button[aria-pressed=true]', { hasText: '调料成本' }).count() === 1)
   await checkLayout(page, '采购小票确认')
   await shot(page, 'rcp-01-confirm')
   await page.locator('button', { hasText: '确认所选（2）' }).tap(); await page.waitForTimeout(1500)
@@ -724,10 +725,9 @@ let exceptionTaskId
   const twin = m.skus.find((x) => x.name === '示例 五香粉（自用）')
   const rows = (await api(page, '/api/inv/stock')).rows
   const qty = (id) => rows.filter((r) => r.sku_id === id).reduce((t, r) => t + r.on_hand, 0)
-  ok('确认后入库：转卖 6、自用 4（自动建自用商品）', twin && qty(sp.id) === 6 && qty(twin.id) === 4, `${qty(sp.id)} / ${twin && qty(twin.id)}`)
-  const pos = await api(page, '/api/purchasing/pos')
-  const po = (pos.rows || pos.items || pos).find((x) => x.supplier === 'Costco')
-  ok('生成已收货的采购记录', !!po && po.status === 'received')
+  ok('确认后入库：五香粉 10 袋一份库存（不建自用商品）', !twin && qty(sp.id) === 10, String(qty(sp.id)))
+  const pos = (await api(page, '/api/purchasing/pos')).filter((x) => x.supplier === 'Costco')
+  ok('按类拆成两张已收货采购单（调料成本 + 日常开销）', pos.some((x) => x.category === 'cogs_seasoning' && x.status === 'received') && pos.some((x) => x.category === 'daily_expense'), pos.map((x) => x.category).join(','))
   await page.context().close()
 }
 
@@ -782,7 +782,7 @@ let exceptionTaskId
   await page.context().close()
 }
 
-// ---------- 21. 历史业务补录：一张 Costco 小票混合明细（插头只记金额、手套补记库存），手机上看库存影响后确认 ----------
+// ---------- 21. 历史业务补录：一张 Costco 小票混合明细（插头只记金额、调料补记库存），手机上看库存影响后确认 ----------
 {
   const page = await login('admin')
   const call = (path, body, method = 'POST') => page.evaluate(async ([p, b, m]) => { const r = await fetch(p, { method: m, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('qq_token') }, body: b ? JSON.stringify(b) : undefined }); return { status: r.status, body: await r.json() } }, [path, body, method])
@@ -795,14 +795,14 @@ let exceptionTaskId
   const rec = (await call('/api/backfill', { kind: 'purchase_receipt', business_date: '2026-11-08', supplier: 'Costco', doc_no: 'E2E-HB-' + Date.now(), payment_method: 'personal', paid_by: '老板',
     total_amount: 64, reason: '补 Costco 小票', lines: [
       { name: '插头', item_type: '维修材料', qty: 2, amount: 19 },
-      { name: '示例 一次性手套', item_type: '生产用品', qty: 3, unit: '盒', amount: 45, new_sku: { base_unit: '盒' }, inventory: 'post' }] })).body
+      { name: '示例 花椒粒', item_type: '调料', qty: 3, unit: '袋', amount: 45, new_sku: { base_unit: '袋' }, inventory: 'post' }] })).body
   await page.goto(`${BASE}/backfill/${rec.id}`); await page.waitForTimeout(1200)
   ok('补录详情：每行库存影响（0 → 3）', await page.locator('[aria-label="库存影响预览"] >> text=0 → 3').count() > 0)
   await checkLayout(page, '补录详情（确认前）')
   await shot(page, 'hb-02-preview')
   await page.locator('button', { hasText: '确认补录' }).tap(); await page.waitForTimeout(1200)
   const after = (await call(`/api/backfill/${rec.id}`, null, 'GET')).body
-  ok('手机确认补录：手套入库 3、插头只记金额', after.status === 'confirmed' && after.posted.length === 1 && after.posted[0].qty === 3, JSON.stringify(after.posted))
+  ok('手机确认补录：花椒入库 3、插头只记金额', after.status === 'confirmed' && after.posted.length === 1 && after.posted[0].qty === 3, JSON.stringify(after.posted))
   await checkLayout(page, '补录详情（已确认）')
   await shot(page, 'hb-03-confirmed')
   await page.context().close()
@@ -810,6 +810,39 @@ let exceptionTaskId
   const r = await op.evaluate(async () => (await fetch('/api/backfill', { headers: { Authorization: 'Bearer ' + localStorage.getItem('qq_token') } })).status)
   ok('运营主管不能用历史补录（403）', r === 403, String(r))
   await op.context().close()
+}
+
+// ---------- 22. 账期与应付账款、场地与物资（日常开销买的东西，不进库存） ----------
+{
+  const page = await login('admin')
+  const call = (path, body, method = 'POST') => page.evaluate(async ([p, b, m]) => { const r = await fetch(p, { method: m, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('qq_token') }, body: b ? JSON.stringify(b) : undefined }); return { status: r.status, body: await r.json() } }, [path, body, method])
+  const d = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10)
+  const q = (await call('/api/purchasing/pos/quick', { supplier: 'E2E 菜商', category: 'cogs_vege', paid: false, terms_days: 14, purchase_date: d(-20), lines: [{ sku_id: (await api(page, '/api/inv/master')).skus.find((s) => s.code === 'PK-TRAY').id, qty: 2, unit_price: 30 }] })).body
+  await call('/api/purchasing/pos/quick', { supplier: 'E2E Home Depot', category: 'daily_expense', purchase_date: d(-2), lines: [{ item_name: 'E2E 不锈钢工作台', qty: 1, unit_price: 260 }, { item_name: 'E2E 某工具', qty: 1, unit_price: 15 }] })
+  await page.goto(`${BASE}/purchasing`); await page.waitForTimeout(1500)
+  ok('采购页有应付账款：逾期的在最前', await page.locator('button', { hasText: 'E2E 菜商' }).first().locator('text=已逾期').count() === 1)
+  await page.locator('button', { hasText: 'E2E 菜商' }).first().tap(); await page.waitForTimeout(900)
+  ok('采购单详情显示账期与应付日', await page.locator('div[role=dialog]').last().locator(`text=应付 ${d(-6)}`).count() > 0)
+  await checkLayout(page, '采购单（账期）')
+  await shot(page, 'pay-01-po-terms')
+  await page.keyboard.press('Escape'); await page.waitForTimeout(400)
+  await page.locator('button', { hasText: '新建采购单' }).tap(); await page.waitForTimeout(600)
+  const dlg = page.locator('div[role=dialog]').last()
+  await dlg.locator('[aria-label="采购分类"] button', { hasText: '日常开销' }).tap(); await page.waitForTimeout(200)
+  ok('日常开销的行选物资类型（没有库存商品可选）', await dlg.locator('select[aria-label="物资类型"]').count() === 1)
+  await checkLayout(page, '新建采购单（五类）')
+  await shot(page, 'pay-02-new-po')
+  await page.keyboard.press('Escape'); await page.waitForTimeout(400)
+  await page.goto(`${BASE}/`); await page.waitForTimeout(600)
+  const site = (await api(page, '/api/pages')).find((p) => p.name === '场地运营')
+  await page.goto(`${BASE}/p/${site.id}`); await page.waitForTimeout(1500)
+  ok('场地运营页有场地与物资：工作台自动归「设备」', await page.locator('[role=group][aria-label="E2E 不锈钢工作台 物资类型"] button[aria-pressed=true]', { hasText: '设备' }).count() === 1)
+  await page.locator('[role=group][aria-label="E2E 某工具 物资类型"] button', { hasText: '场地建设' }).tap(); await page.waitForTimeout(800)
+  const a = (await call('/api/purchasing/assets?q=E2E', null, 'GET')).body
+  ok('点一下改物资类型', a.rows.find((r) => r.item_name === 'E2E 某工具')?.asset_type === '场地建设')
+  await checkLayout(page, '场地与物资')
+  await shot(page, 'pay-03-assets')
+  await page.context().close()
 }
 
 await browser.close()
