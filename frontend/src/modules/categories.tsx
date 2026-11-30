@@ -2,14 +2,14 @@ import { useState } from 'react'
 import { patch } from '../lib/api'
 import { Empty, Modal, Segmented, errMsg, useToast } from '../components/ui'
 
-/** 库存分类：只有成本类货品进库存 —— 肉类 / 蔬菜 / 调料 / 冻货（面点、奶黄包等冷冻转卖货）；“未分类”只是兜底。和后端 app/categories.py 保持一致。
+/** 库存分类：只有成本类货品进库存 —— 肉类 / 蔬菜 / 调料 / 冻货（面点、奶黄包）/ 干货（史努比奶茶瓶等常温转卖货）；“未分类”只是兜底。和后端 app/categories.py 保持一致。
  *  包材、办公用品、机器设备不进库存，记在「场地与物资」（采购选日常开销）。 */
-export const CATEGORIES = ['肉类', '蔬菜', '调料', '冻货']
+export const CATEGORIES = ['肉类', '蔬菜', '调料', '冻货', '干货']
 export const UNCAT = '未分类'
 export const FOOD = new Set(CATEGORIES)
 
 const CAT_CLS: Record<string, string> = {
-  肉类: 'bg-rose-100 text-rose-700', 蔬菜: 'bg-emerald-100 text-emerald-700', 调料: 'bg-amber-100 text-amber-800', 冻货: 'bg-sky-100 text-sky-700',
+  肉类: 'bg-rose-100 text-rose-700', 蔬菜: 'bg-emerald-100 text-emerald-700', 调料: 'bg-amber-100 text-amber-800', 冻货: 'bg-sky-100 text-sky-700', 干货: 'bg-orange-100 text-orange-800',
   [UNCAT]: 'border border-dashed border-slate-300 text-slate-500',
 }
 
@@ -45,10 +45,10 @@ export function CategoryChips({ counts, value, onChange }: { counts: Record<stri
   )
 }
 
-/** 四个分类按钮（点一下就保存）。 */
+/** 五个分类按钮（点一下就保存）。 */
 export function CategoryPicker({ value, onPick, disabled }: { value?: string; onPick: (c: string) => void; disabled?: boolean }) {
   return (
-    <div className="grid grid-cols-4 gap-1.5">
+    <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
       {CATEGORIES.map((c) => (
         <button key={c} type="button" disabled={disabled} aria-pressed={value === c} onClick={() => onPick(c)}
           className={`min-h-11 rounded-lg border px-1 text-sm ${value === c ? 'border-brand-600 bg-brand-600 font-semibold text-white' : 'border-slate-200 bg-white text-slate-700 active:bg-slate-50'}`}>{c}</button>
@@ -80,7 +80,7 @@ export function ClassifyDialog({ skus, onClose, onDone }: { skus: any[]; onClose
     <Modal open onClose={close} wide title="整理分类" footer={<button className="btn-primary" onClick={close}>完成{left ? `（还有 ${left} 个未分类）` : ''}</button>}>
       <div className="space-y-3">
         <Segmented items={[{ key: 'todo', label: `未分类 ${shown.size}` }, { key: 'all', label: `全部 ${skus.length}` }]} value={mode} onChange={setMode} />
-        <p className="text-xs text-slate-500">点一下就保存。旧数据是按品名自动归的类，看全部可以改掉归错的。库存只有肉类、蔬菜、调料、冻货四类，收货时要填 Lot；包材、办公用品、机器设备不进库存，记在「场地与物资」。</p>
+        <p className="text-xs text-slate-500">点一下就保存。旧数据是按品名自动归的类，看全部可以改掉归错的。库存只有肉类、蔬菜、调料、冻货、干货五类，收货时要填 Lot；包材、办公用品、机器设备不进库存，记在「场地与物资」。</p>
         {list.map((s) => (
           <div key={s.id} role="group" aria-label={s.name} className="rounded-lg border border-slate-200 p-3">
             <div className="mb-2 flex items-center gap-2"><span className="min-w-0 flex-1 truncate font-medium">{s.name}</span><CatBadge c={catOf(s)} /></div>

@@ -1,7 +1,8 @@
 """分类（2026-11-29 老板重新定的）。
 
 一、库存商品分类：只有成本类货品进库存 —— 肉类 / 蔬菜 / 调料 / 冻货（+ 未分类 兜底）。
-    冻货 = 面点、奶黄包、丸子等冷冻转卖货（多半从多伦多 / 温哥华转运来）；采购时按采购单分类记成本。
+    冻货 = 面点、奶黄包、丸子等冷冻转卖货（多半从多伦多 / 温哥华 / Vatee 转运来）；
+    干货 = 史努比奶茶瓶等常温转卖货（多半在国内干柜里转运来）；采购时按采购单分类记成本。
     调料既转卖又自己腌肉用：一个商品一份库存，发给客户就是转卖，生产领料就是自用，不用提前分。
     包材、办公用品、机器、设备不进库存，记在「场地与物资」里（采购的日常开销行）。
 
@@ -17,7 +18,7 @@
 """
 import re
 
-SKU_CATEGORIES = ["肉类", "蔬菜", "调料", "冻货"]
+SKU_CATEGORIES = ["肉类", "蔬菜", "调料", "冻货", "干货"]
 UNCATEGORIZED = "未分类"
 ALL = SKU_CATEGORIES + [UNCATEGORIZED]
 FOOD = set(SKU_CATEGORIES)  # 库存里都是食品：收货 / 盘点要 Lot（追溯）
@@ -42,7 +43,7 @@ _PO_SYN = {
     "cogs_vege": "cogs_vege", "cogs-vege": "cogs_vege", "cogs_veg": "cogs_vege", "vege": "cogs_vege", "veg": "cogs_vege",
     "vegetable": "cogs_vege", "菜": "cogs_vege", "蔬菜": "cogs_vege", "蔬菜成本": "cogs_vege", "原料菜": "cogs_vege",
     "cogs_seasoning": "cogs_seasoning", "cogs-seasoning": "cogs_seasoning", "seasoning": "cogs_seasoning", "spice": "cogs_seasoning",
-    "调料": "cogs_seasoning", "调料成本": "cogs_seasoning", "香料": "cogs_seasoning", "干货": "cogs_seasoning",
+    "调料": "cogs_seasoning", "调料成本": "cogs_seasoning", "香料": "cogs_seasoning",
     "transportation": "transportation", "transport": "transportation", "freight": "transportation", "shipping": "transportation",
     "运输": "transportation", "运输费": "transportation", "运费": "transportation", "物流": "transportation",
     "daily_expense": "daily_expense", "daily-expense": "daily_expense", "expense": "daily_expense", "daily expense": "daily_expense",
@@ -72,9 +73,10 @@ _ASSET_SYN = {"场地建设": "场地建设", "场地": "场地建设", "装修"
               "耗材": "生产材料", "packaging": "生产材料", "机器": "机器", "生产机器": "机器", "machine": "机器",
               "办公用品": "办公用品", "公司用品": "办公用品", "office": "办公用品", "文具": "办公用品", "": ""}
 _ASSET_KW = [
-    ("机器", r"切肉机|绞肉机|切丁机|真空机|封口机|打包机|搅拌机|滚揉机|slicer|grinder|dicer|vacuum|sealer|machine"),
+    ("办公用品", r"打印机|复印机|打印|墨盒|纸张|文具|电脑|显示器|路由器|printer|ink|office|laptop|monitor"),
+    ("机器", r"切肉机|绞肉机|切丁机|真空机|包装机|封口机|打包机|搅拌机|滚揉机|机$|机器|slicer|grinder|dicer|vacuum|sealer|machine"),
     ("设备", r"冰箱|冰柜|冷库|货架|推车|叉车|秤|台秤|不锈钢台|工作台|热水器|空调|风扇|freezer|fridge|cooler|rack|cart|scale|table"),
-    ("办公用品", r"打印|墨盒|纸张|文具|笔|电脑|显示器|路由器|printer|ink|paper|pen|office|laptop|monitor"),
+    ("办公用品", r"笔|paper|pen"),
     ("生产材料", r"袋|箱|盒|膜|手套|围裙|帽|口罩|标签|胶带|纸箱|保鲜|bag|box|carton|film|glove|apron|label|tape|wrap"),
     ("场地建设", r"油漆|水管|电线|灯|螺丝|木板|地板|瓷砖|门|锁|插座|paint|pipe|wire|light|lamp|screw|lumber|tile|door|lock|outlet"),
 ]
@@ -98,7 +100,8 @@ _SYN = {
     "肉类": "肉类", "肉": "肉类", "原料肉": "肉类", "meat": "肉类", "rawmeat": "肉类", "raw meat": "肉类", "cogs_meat": "肉类",
     "蔬菜": "蔬菜", "菜": "蔬菜", "原料菜": "蔬菜", "vegetable": "蔬菜", "vegetables": "蔬菜", "produce": "蔬菜", "veg": "蔬菜",
     "vege": "蔬菜", "cogs_vege": "蔬菜",
-    "调料": "调料", "调味": "调料", "调味料": "调料", "香料": "调料", "辅料": "调料", "调料辅料": "调料", "干货": "调料",
+    "调料": "调料", "调味": "调料", "调味料": "调料", "香料": "调料", "辅料": "调料", "调料辅料": "调料",
+    "干货": "干货", "常温": "干货", "dry": "干货", "drygoods": "干货", "dry goods": "干货",
     "seasoning": "调料", "spice": "调料", "spices": "调料", "sauce": "调料", "cogs_seasoning": "调料",
     "冻货": "冻货", "冷冻": "冻货", "冻品": "冻货", "frozen": "冻货", "bakery": "冻货", "面点": "冻货", "点心": "冻货",
     "未分类": UNCATEGORIZED, "": UNCATEGORIZED,
@@ -123,7 +126,9 @@ def guess(name: str, old: str = "") -> str:
         return "蔬菜"
     if old in ("冻货", "冷冻", "冻品", "frozen"):
         return "冻货"
-    for k in ("调料", "肉类", "蔬菜") if old == "干货" else ("肉类", "蔬菜", "调料"):
+    if old == "干货":
+        return "干货"
+    for k in ("肉类", "蔬菜", "调料"):
         if _hit(k, name):
             return k
     return UNCATEGORIZED
@@ -142,3 +147,15 @@ def not_stock_hint(cat) -> str:
     if c in OLD_NON_STOCK or normalize_asset_type(c):
         return f"「{c}」不进库存：包材、办公用品、机器、设备记在「场地与物资」（采购选 日常开销）"
     return f"分类需为 {' / '.join(SKU_CATEGORIES)}"
+
+
+# ---------- 业务线（财务分开算） ----------
+SEGMENTS = {"597": "597 自营", "transit": "转运代销（干柜 / 冻货 / Vatee）"}
+_SEG_DEFAULT = {"肉类": "597", "蔬菜": "597", "调料": "597", "冻货": "transit", "干货": "transit"}
+
+
+def segment_of(sku) -> str:
+    """商品属于哪条业务线：商品上设了就用设的，否则按分类（肉菜调料 = 597，冻货干货 = 转运代销）。"""
+    if sku is None:
+        return "597"
+    return sku.segment if sku.segment in SEGMENTS else _SEG_DEFAULT.get(sku.category, "597")

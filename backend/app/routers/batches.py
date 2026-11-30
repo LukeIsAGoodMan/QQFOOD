@@ -1015,7 +1015,7 @@ def apply(bid: str, body: ApplyIn, u: User = Depends(current_user), db: Session 
         if not lines:
             raise HTTPException(400, "没有可确认的行")
         order_in = OrderIn(customer_id=cust.id, site_id=site.id if site else None, po_no=str(b.meta.get("po_no") or "").strip(),
-                           po_date=b.meta.get("po_date"), required_date=b.meta.get("required_date"),
+                           po_kind=b.meta.get("po_kind") or "", po_date=b.meta.get("po_date"), required_date=b.meta.get("required_date"),
                            category=b.meta.get("category") or "", note=b.meta.get("note") or "", lines=lines)
         if body.fill_order_id:  # PO 是给之前先送的货补的
             from ..models import SalesOrder

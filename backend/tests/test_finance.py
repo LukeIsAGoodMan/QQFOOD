@@ -68,17 +68,19 @@ def test_FIN01_profit_end_to_end(client, login):
     d = client.post(f"/api/orders/shipments/{sid}/deliver", json={"exception_reason": "测试", "rejected": [{"line_id": L[spice], "qty": 1, "reason": "破袋"}]}, headers=ops)
     assert d.status_code == 200, d.text
     p3 = P(client, boss)
-    assert round(p3["revenue"] - p1["revenue"], 2) == 1104 + 27 + 60                            # 300×3.68 + 3×9 + 2×30
+    assert round(p3["revenue"] - p1["revenue"], 2) == 1104 + 27                                 # 597 自营：300×3.68 + 3×9（奶黄包是冻货 → 转运代销）
+    assert round(p3["transit"]["revenue"] - p1["transit"]["revenue"], 2) == 60
     assert round(p3["cogs"] - p1["cogs"], 2) == 650 + 15                                        # 肉丁 650（含损耗）+ 花椒 3×5；奶黄包 0
-    pr = {x["sku"]: x for x in p3["products"]}
+    pr = {x["sku"]: x for x in p3["products"] + p3["transit"]["products"]}
+    assert pr["FIN 奶黄包"]["segment"] == "transit" and not any(x["sku"] == "FIN 奶黄包" for x in p3["products"])
     assert pr["FIN 咕咾肉丁"]["profit"] == 454 and pr["FIN 咕咾肉丁"]["basis"] == "production" and pr["FIN 咕咾肉丁"]["unit_cost"] == round(650 / 300, 4)
     assert pr["FIN 花椒"]["qty"] == 3 and pr["FIN 花椒"]["profit"] == 12 and pr["FIN 花椒"]["basis"] == "purchase"
     assert pr["FIN 奶黄包"]["cost"] == 0 and pr["FIN 奶黄包"]["basis"] == "none"
-    assert p3["no_cost"]["count"] >= 1 and p3["no_cost"]["revenue"] >= 60                    # 没有进价的收入单独提醒
+    assert p3["transit"]["no_cost_revenue"] >= 60                                             # 没有进价的收入单独提醒
     # 参考成本（例外：想给转运货 / 期初库存估个价）
     assert client.patch(f"/api/finance/skus/{bun}/std-cost", json={"std_cost": 12}, headers=ops).status_code == 403
     assert client.patch(f"/api/finance/skus/{bun}/std-cost", json={"std_cost": 12}, headers=boss).json()["std_cost"] == 12
-    b2 = next(x for x in P(client, boss)["products"] if x["sku"] == "FIN 奶黄包")
+    b2 = next(x for x in P(client, boss)["transit"]["products"] if x["sku"] == "FIN 奶黄包")
     assert b2["basis"] == "manual" and b2["cost"] == 24
     client.patch(f"/api/finance/skus/{spice}/std-cost", json={"std_cost": 99}, headers=boss)       # 有采购记录的不用参考成本
     assert next(x for x in P(client, boss)["products"] if x["sku"] == "FIN 花椒")["unit_cost"] == 5
@@ -116,3 +118,43 @@ def test_FIN02_mcp_profit(client, login):
     _, tok = connect(client, "boss")
     d = call(client, tok, "get_profit", {"start": START, "end": T})["structuredContent"]
     assert "operating_profit" in d and any(p["sku"] == "FIN 咕咾肉丁" for p in d["products"])
+
+
+def test_FIN03_segment_override_and_transit_moves(client, login):
+    """叉烧针是干货但属于 597 自营：商品上改业务线；Vatee 拿走 / 国内干柜运来的数量列在转运代销里。"""
+    boss, ops = login("boss"), login("ops")
+    m = client.get("/api/inv/master", headers=ops).json()
+    W = {w["code"]: w["id"] for w in m["warehouses"]}
+    assert {"CN-CONTAINER", "VATEE-SEA", "VATEE-SJ"} <= set(W)
+    needle = client.post("/api/inv/skus", json={"name": "FIN 叉烧针", "category": "干货", "base_unit": "盒"}, headers=ops).json()["id"]
+    snoopy = client.post("/api/inv/skus", json={"name": "FIN 史努比奶茶瓶", "category": "干货", "base_unit": "箱"}, headers=ops).json()["id"]
+    s = next(x for x in client.get("/api/inv/master", headers=ops).json()["skus"] if x["id"] == needle)
+    assert s["segment"] == "transit"                                                            # 干货默认转运代销
+    assert client.patch(f"/api/inv/skus/{needle}", json={"segment": "乱填"}, headers=ops).status_code == 400
+    assert client.patch(f"/api/inv/skus/{needle}", json={"segment": "597"}, headers=ops).json()["segment"] == "597"
+    # 国内干柜：奶茶瓶 50 箱 + 一台机器（不进库存，记到场地与物资）
+    t = client.post("/api/inv/transfers", json={"from_wh": W["CN-CONTAINER"], "to_wh": W["WH597"], "shipped_now": True, "note": "柜号 FIN-CNTR",
+                                                "lines": [{"sku_id": snoopy, "qty": 50, "lot_code": "FIN-CN1"}],
+                                                "assets": [{"name": "FIN 真空包装机", "qty": 1, "value": 1200}, {"name": "FIN 不锈钢货架", "qty": 4}]}, headers=ops)
+    assert t.status_code == 200, t.text
+    tr = t.json()
+    assert tr["inbound"] and [a["asset_type"] for a in tr["assets"]] == ["机器", "设备"]
+    a = {r["item_name"]: r for r in client.get("/api/purchasing/assets?q=FIN", headers=login("buyer")).json()["rows"]}
+    assert a["FIN 真空包装机"]["source"] == "transfer" and a["FIN 真空包装机"]["amount"] == 1200 and a["FIN 不锈钢货架"]["amount"] == 0
+    r = client.patch(f"/api/inv/transfers/{tr['id']}/assets/1", json={"asset_type": "场地建设", "asset_note": "冷库"}, headers=ops).json()
+    assert r["asset_type"] == "场地建设"
+    lid = tr["lines"][0]["id"]
+    client.post(f"/api/inv/transfers/{tr['id']}/receive", json={"idempotency_key": K(), "lines": [{"line_id": lid, "qty_received": 50}]}, headers=ops)
+    # Vatee 西雅图拿走 10 箱：从 597 扣掉就算转出完成（对方不在本系统，不记在途）
+    lot = next(l["id"] for l in client.get("/api/inv/master", headers=ops).json()["lots"] if l["sku_id"] == snoopy)
+    o = client.post("/api/inv/transfers", json={"from_wh": W["WH597"], "to_wh": W["VATEE-SEA"], "shipped_now": True,
+                                                "lines": [{"sku_id": snoopy, "lot_id": lot, "qty": 10}]}, headers=ops).json()
+    assert o["outbound"] and o["status"] == "received"
+    rows = [x for x in client.get("/api/inv/stock", headers=ops).json()["rows"] if x["sku_id"] == snoopy]
+    assert sum(x["on_hand"] for x in rows) == 40 and sum(x["in_transit"] for x in rows) == 0
+    assert client.post("/api/inv/transfers", json={"from_wh": W["VATEE-SEA"], "to_wh": W["CN-CONTAINER"], "lines": [{"sku_id": snoopy, "qty": 1}]},
+                       headers=ops).status_code == 400                                          # 两边都不管账
+    p = P(client, boss)
+    mv = {x["partner"]: x for x in p["transit"]["moves"]}
+    assert any(i["sku"] == "FIN 史努比奶茶瓶" and i["qty"] == 50 for i in mv["国内干柜"]["in"]) and mv["国内干柜"]["assets"] == 2
+    assert any(i["sku"] == "FIN 史努比奶茶瓶" and i["qty"] == 10 for i in mv["Vatee 西雅图"]["out"])

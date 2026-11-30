@@ -11,6 +11,7 @@ const DEVICE = devices[process.env.DEVICE || 'iPhone 14']
 const OUT = new URL('./screenshots/', import.meta.url).pathname
 mkdirSync(OUT, { recursive: true })
 const PHOTO = new URL('./fixture-photo.png', import.meta.url).pathname
+const WIDE = new URL('./fixture-wide.png', import.meta.url).pathname  // 1600×600 宽图：检查预览不变形
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const results = []
@@ -579,7 +580,7 @@ let exceptionTaskId
   const early = await call('/api/orders', { customer_id: tnt.id, site_id: tnt.sites[0].id, required_date: '2026-11-09',
     lines: [{ description: '示例 洋葱', unit: '箱', qty: 2, sku_id: S['PK-TRAY'] }] })
   await page.goto(`${BASE}/orders?so=${early.id}`); await page.waitForTimeout(1200)
-  ok('没有 PO 的送货单可以录入，显示「PO 待补」', await page.locator('div[role=dialog] >> text=PO 待补').count() > 0 && await page.locator('div[role=dialog] button', { hasText: '补 PO 号' }).count() === 1)
+  ok('没有 PO 的送货单可以录入，提醒补正式 PO', await page.locator('div[role=dialog] >> text=要找大统华补正式 PO').count() > 0 && await page.locator('div[role=dialog] button', { hasText: '填正式 PO 号' }).count() === 1)
   await checkLayout(page, '订单详情（PO 待补）')
   const pb = await call('/api/batches', { kind: 'order', meta: { customer: 'TNT', site: 'Chino Hills', po_no: '623039999', po_date: '2026-11-08' }, source_note: 'PO 到了',
     rows: [{ item_no: '520001', description: 'PACKING TRAY 示例 洋葱', unit: 'case', qty: 2, price: 12 }] })
@@ -708,7 +709,7 @@ let exceptionTaskId
 {
   const page = await login('admin')
   const call = (path, body, method = 'POST') => page.evaluate(async ([p, b, m]) => (await fetch(p, { method: m, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('qq_token') }, body: b ? JSON.stringify(b) : undefined })).json(), [path, body, method])
-  const sp = await call('/api/inv/skus', { name: '示例 五香粉', category: '干货', base_unit: '袋' })
+  const sp = await call('/api/inv/skus', { name: '示例 五香粉', category: '调料', base_unit: '袋' })
   const bt = await call('/api/batches', { kind: 'purchase', source_note: '11/12 Costco 小票',
     meta: { supplier: 'Costco', purchase_date: '2026-11-12', receipt_no: 'E2E-1', tax: 0, total: 70, payment_method: '公司卡' },
     rows: [{ party_name: 'FIVE SPICE PWD', party_code: '88001', qty: 10, unit: '袋', unit_price: 5, amount: 50, sku_code: sp.code },
@@ -946,6 +947,57 @@ let exceptionTaskId
     ok(`${who} 看不到利润（403）`, st === 403, String(st))
     await pg.context().close()
   }
+}
+
+// ---------- 26. 11/30 反馈：照片不变形；国内干柜（货 + 设备）、Vatee 拿走；转运代销单独看；急单没有 PO 提醒补 ----------
+{
+  const page = await login('admin')
+  const call = (path, body, method = 'POST') => page.evaluate(async ([p, b, m]) => { const r = await fetch(p, { method: m, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('qq_token') }, body: b ? JSON.stringify(b) : undefined }); return { status: r.status, body: await r.json() } }, [path, body, method])
+  // 照片：上传一张宽图，预览里的比例要和原图一样
+  const W = Object.fromEntries((await api(page, '/api/inv/master')).warehouses.map((w) => [w.code, w.id]))
+  const snoopy = (await call('/api/inv/skus', { name: 'E2E 史努比奶茶瓶', category: '干货', base_unit: '箱' })).body.id
+  const tr = (await call('/api/inv/transfers', { from_wh: W['CN-CONTAINER'], to_wh: W.WH597, shipped_now: true, note: 'E2E 柜',
+    lines: [{ sku_id: snoopy, qty: 30, lot_code: 'E2E-CN' }], assets: [{ name: 'E2E 真空包装机', qty: 1, value: 1500 }] })).body
+  await page.goto(`${BASE}/inventory`); await page.waitForTimeout(1200)
+  await page.locator('button', { hasText: tr.code }).first().tap(); await page.waitForTimeout(800)
+  const dlg = page.locator('div[role=dialog]').last()
+  await dlg.locator('input[type=file][accept="image/*"]').first().setInputFiles(WIDE); await page.waitForTimeout(1500)
+  await dlg.locator('img').first().tap(); await page.waitForTimeout(1000)
+  const ratio = await page.evaluate(() => { const im = [...document.querySelectorAll('div[role=dialog] img')].pop(); const r = im.getBoundingClientRect(); return { shown: r.width / r.height, natural: im.naturalWidth / im.naturalHeight } })
+  ok('照片预览保持原比例（不变扁）', Math.abs(ratio.shown - ratio.natural) < 0.05, `显示 ${ratio.shown.toFixed(2)} / 原图 ${ratio.natural.toFixed(2)}`)
+  await shot(page, 'fx-01-photo')
+  await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await page.waitForTimeout(400)
+  // 新建转出给 Vatee：表单显示「转出」
+  await page.locator('button', { hasText: '新建调拨 / 转运订单' }).tap(); await page.waitForTimeout(500)
+  const nd = page.locator('div[role=dialog]').last()
+  await nd.locator('select').nth(0).selectOption({ label: '597 主场地' }).catch(async () => { await nd.locator('select').nth(0).selectOption({ index: 0 }) })
+  await nd.locator('select').nth(1).selectOption({ label: 'Vatee 西雅图（转出，如 Vatee 拿走）' })
+  ok('转出给 Vatee：标题写明转出', (await nd.locator('div.font-semibold').first().textContent())?.includes('转出'))
+  await checkLayout(page, '转出给 Vatee')
+  await page.keyboard.press('Escape'); await page.waitForTimeout(300)
+  await call(`/api/inv/transfers/${tr.id}/receive`, { idempotency_key: 'e2e-cn-' + Date.now(), lines: [{ line_id: tr.lines[0].id, qty_received: 30 }] })
+  const lot = (await api(page, '/api/inv/master')).lots.find((l) => l.sku_id === snoopy)
+  const o = (await call('/api/inv/transfers', { from_wh: W.WH597, to_wh: W['VATEE-SEA'], shipped_now: true, lines: [{ sku_id: snoopy, lot_id: lot.id, qty: 5 }] })).body
+  ok('Vatee 拿走：发出即完成，不记在途', o.status === 'received' && o.outbound, JSON.stringify(o).slice(0, 200))
+  // 场地与物资里有柜里来的机器
+  const site = (await api(page, '/api/pages')).find((p) => p.name === '场地运营')
+  await page.goto(`${BASE}/p/${site.id}`); await page.waitForTimeout(1500)
+  ok('柜里的机器记到场地与物资', await page.locator('[role=group][aria-label="E2E 真空包装机 物资类型"] button[aria-pressed=true]', { hasText: '机器' }).count() === 1)
+  // 急单没有 PO：照样能录，订单上提醒补 PO
+  const tnt = (await call('/api/orders/customers', null, 'GET')).body.find((c) => c.code === 'TNT')
+  const so = (await call('/api/orders', { customer_id: tnt.id, site_id: tnt.sites[0].id, required_date: '2026-11-30', lines: [{ description: 'Snoopy Bottle', unit: '箱', qty: 2, price: 40, sku_id: snoopy }] })).body
+  await page.goto(`${BASE}/orders?so=${so.id}`); await page.waitForTimeout(1500)
+  ok('急单没有 PO：提醒找大统华补正式 PO', await page.locator('div[role=dialog]', { hasText: '要找大统华补正式 PO' }).count() === 1)
+  await checkLayout(page, '急单（待补 PO）')
+  await shot(page, 'fx-02-need-po')
+  await page.context().close()
+  const boss = await login('boss')
+  await boss.goto(`${BASE}/finance`); await boss.waitForTimeout(1500)
+  const sec = boss.locator('[aria-label="转运代销"]')
+  ok('财务：转运代销单独列（国内干柜转进、Vatee 转出）', await sec.locator('text=国内干柜').count() > 0 && await sec.locator('text=Vatee 西雅图').count() > 0)
+  await checkLayout(boss, '财务（含转运代销）')
+  await sec.scrollIntoViewIfNeeded(); await shot(boss, 'fx-03-transit')
+  await boss.context().close()
 }
 
 await browser.close()

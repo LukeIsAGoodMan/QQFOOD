@@ -17,8 +17,8 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..categories import SKU_CATEGORIES, normalize as norm_category, not_stock_hint
-from ..core import audit, current_user, get_or_404, notify, require
+from ..categories import SEGMENTS, SKU_CATEGORIES, normalize as norm_category, not_stock_hint, segment_of
+from ..core import audit, can, current_user, get_or_404, notify, require
 from ..db import get_db
 from ..models import (InventoryPosting, InventoryTxn, Lot, ProductionBatch, QualityEvent, Reservation, SafetyStock,
                       Sku, Task, Transfer, TransferLine, User, Warehouse)
@@ -109,7 +109,8 @@ def sku_out(s: Sku, tnt: dict) -> dict:
     return {"id": s.id, "code": s.code, "name": s.name, "category": s.category, "base_unit": s.base_unit,
             "conversions": s.conversions, "barcode": s.barcode, "tnt_item_no": tnt.get(s.id, ""),
             "purchase_pack": s.purchase_pack, "ship_pack": s.ship_pack, "catch_weight": bool(s.catch_weight),
-            "active": s.active is not False, "merged_into": s.merged_into, "usage": s.usage or "", "twin_id": s.twin_id}
+            "active": s.active is not False, "merged_into": s.merged_into, "usage": s.usage or "", "twin_id": s.twin_id,
+            "segment": segment_of(s), "segment_set": s.segment or "", "lead_days": s.lead_days}
 
 
 @router.get("/master")
@@ -139,6 +140,7 @@ class SkuIn(BaseModel):
     purchase_pack: float | None = None
     ship_pack: float | None = None
     usage: str | None = None  # resale 转卖 / production 自用；不给按分类默认
+    segment: str = ""  # 业务线：597 / transit；空 = 按分类默认
 
 
 def _check_name(db: Session, name: str, except_id: str | None = None) -> str:
@@ -174,6 +176,8 @@ def create_sku(body: SkuIn, u: User = Depends(current_user), db: Session = Depen
     if cat is None:
         raise HTTPException(400, not_stock_hint(body.category))
     body.category = cat
+    if body.segment and body.segment not in SEGMENTS:
+        raise HTTPException(400, "业务线需为 597 自营 / 转运代销")
     body.code = body.code.strip().upper() or next_sku_code(db)
     if db.query(Sku).filter_by(code=body.code).first():
         raise HTTPException(409, "内部编号已被占用，换一个或留空自动编号")
@@ -208,6 +212,7 @@ class SkuPatch(BaseModel):
     ship_pack: float | None = None
     active: bool | None = None
     usage: str | None = None
+    segment: str | None = None  # 597 / transit；"" = 按分类默认
     reason: str = ""   # 停用还有库存的商品时需要
 
 
@@ -218,7 +223,7 @@ def patch_sku(sid: str, body: SkuPatch, u: User = Depends(current_user), db: Ses
     from .. import sku_merge
     from .orders import set_tnt_item_no
     s = get_or_404(db, Sku, sid, "商品不存在")
-    keys = ("name", "category", "code", "base_unit", "barcode", "purchase_pack", "ship_pack", "active", "usage")
+    keys = ("name", "category", "code", "base_unit", "barcode", "purchase_pack", "ship_pack", "active", "usage", "segment")
     before = {k: getattr(s, k) for k in keys}
     if s.merged_into and body.active:
         raise HTTPException(409, "这个商品已经并入别的商品，不能重新启用")
@@ -244,6 +249,10 @@ def patch_sku(sid: str, body: SkuPatch, u: User = Depends(current_user), db: Ses
         s.catch_weight = True
     if body.barcode is not None:
         s.barcode = body.barcode.strip() or None
+    if body.segment is not None:
+        if body.segment and body.segment not in SEGMENTS:
+            raise HTTPException(400, "业务线需为 597 自营 / 转运代销")
+        s.segment = body.segment
     if body.usage is not None:
         from .. import usage as us
         use = us.normalize(body.usage)
@@ -356,7 +365,7 @@ class WarehouseIn(BaseModel):
 def create_warehouse(body: WarehouseIn, u: User = Depends(current_user), db: Session = Depends(get_db)):
     """新增仓库或来源地。tracked=False 表示不在本系统管账（例如多伦多、温哥华），只用于调入来源。"""
     require(u, "inventory.master")
-    if body.kind not in ("main", "external", "company"):
+    if body.kind not in ("main", "external", "company", "partner", "container"):
         raise HTTPException(400, "类型无效")
     if db.query(Warehouse).filter_by(code=body.code.strip().upper()).first():
         raise HTTPException(409, "编码已存在")
@@ -691,9 +700,11 @@ def transfer_out(db: Session, t: Transfer):
     skus = {s.id: s for s in db.query(Sku).all()}
     lots = {l.id: l for l in db.query(Lot).all()}
     lines = db.query(TransferLine).filter_by(transfer_id=t.id).all()
-    src = whobj.get(t.from_wh)
+    src, dst = whobj.get(t.from_wh), whobj.get(t.to_wh)
     return {"id": t.id, "code": t.code, "from_wh": t.from_wh, "to_wh": t.to_wh, "from_name": whs.get(t.from_wh),
-            "inbound": bool(src and not src.tracked),  # 调入：来源地不在本系统管账
+            "inbound": bool(src and not src.tracked),  # 转运进来：来源地不在本系统管账
+            "outbound": bool(dst and not dst.tracked),  # 转出去：目的地不在本系统管账（如 Vatee 拿走）
+            "assets": t.assets or [],
             "to_name": whs.get(t.to_wh), "status": t.status, "expected_date": t.expected_date, "note": t.note,
             "version": t.version, "created_at": t.created_at,
             "lines": [{"id": l.id, "sku_id": l.sku_id, "sku_code": skus[l.sku_id].code, "sku_name": skus[l.sku_id].name,
@@ -730,7 +741,8 @@ class TransferIn(BaseModel):
     to_wh: str
     expected_date: str | None = None
     note: str = ""
-    lines: list[TLineIn]
+    lines: list[TLineIn] = []
+    assets: list[dict] = []  # 柜里不进库存的东西：[{name, qty, unit, asset_type, note, value}]
     shipped_now: bool = False  # 对方已发出：按单据数量直接记为在途（常用于多伦多/温哥华调入）
     shortfall_reason: str = ""  # 来源仓账面不足时按单据补记的原因（例外）
 
@@ -740,11 +752,17 @@ def create_transfer(body: TransferIn, u: User = Depends(current_user), db: Sessi
     require(u, "inventory.transfer")
     if body.from_wh == body.to_wh:
         raise HTTPException(400, "来源与目的仓不能相同")
-    if not body.lines or any(l.qty <= 0 for l in body.lines):
-        raise HTTPException(400, "至少一行且数量大于 0")
+    src, dst = get_or_404(db, Warehouse, body.from_wh, "来源不存在"), get_or_404(db, Warehouse, body.to_wh, "目的地不存在")
+    if not src.tracked and not dst.tracked:
+        raise HTTPException(400, "两边都不在本系统管账，不用建单")
+    assets = clean_assets(body.assets)
+    if (not body.lines and not assets) or any(l.qty <= 0 for l in body.lines):
+        raise HTTPException(400, "至少一行（货品或物资），数量大于 0")
+    if assets and not dst.tracked:
+        raise HTTPException(400, "物资（设备、机器等）只记运进来的；运出去的请在备注里写")
     n = db.query(Transfer).count() + 1
     t = Transfer(code=f"TR-{datetime.now().strftime('%y%m%d')}-{n:03d}", from_wh=body.from_wh, to_wh=body.to_wh,
-                 expected_date=body.expected_date, note=body.note, created_by=u.id)
+                 expected_date=body.expected_date, note=body.note, assets=assets, created_by=u.id)
     db.add(t)
     db.flush()
     created = []
@@ -756,12 +774,64 @@ def create_transfer(body: TransferIn, u: User = Depends(current_user), db: Sessi
         db.add(tl)
         created.append(tl)
     db.flush()
-    audit(db, u, "transfer.created", "transfer", t.id, code=t.code, shipped_now=body.shipped_now)
-    if body.shipped_now:
+    audit(db, u, "transfer.created", "transfer", t.id, code=t.code, shipped_now=body.shipped_now, assets=len(assets))
+    if not created:  # 只有物资（如整柜都是设备）：没有库存要记，建单即完成
+        t.status = "received"
+    elif body.shipped_now:
         p = begin_posting(db, u, f"transfer-create-ship:{t.id}", "transfer_ship", "transfer", t.id)
         _ship_lines(db, u, t, p, [(tl, tl.qty_requested) for tl in created], body.shortfall_reason)
     db.commit()
     return transfer_out(db, t)
+
+
+def clean_assets(rows: list[dict]) -> list[dict]:
+    from ..categories import ASSET_TYPES, guess_asset_type, normalize_asset_type
+    out = []
+    for i, r in enumerate(rows or []):
+        name = str(r.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            qty = float(r.get("qty") or 1)
+            value = float(r["value"]) if r.get("value") not in (None, "") else None
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"物资第 {i + 1} 行数量 / 估价需为数字")
+        if qty <= 0 or (value is not None and value < 0):
+            raise HTTPException(400, f"物资第 {i + 1} 行数量需大于 0，估价不能为负")
+        at = normalize_asset_type(r.get("asset_type"))
+        if at is None:
+            raise HTTPException(400, f"物资类型需为 {' / '.join(ASSET_TYPES)}")
+        out.append({"name": name[:200], "qty": qty, "unit": str(r.get("unit") or "件")[:16], "asset_type": at or guess_asset_type(name),
+                    "note": str(r.get("note") or "")[:300], "value": value})
+    return out
+
+
+class AssetEdit(BaseModel):
+    asset_type: str | None = None
+    asset_note: str | None = None
+
+
+@router.patch("/transfers/{tid}/assets/{idx}")
+def edit_transfer_asset(tid: str, idx: int, body: AssetEdit, u: User = Depends(current_user), db: Session = Depends(get_db)):
+    """改转运单里物资的类型 / 备注（场地与物资里点）。"""
+    from ..categories import ASSET_TYPES, normalize_asset_type
+    if not (can(u, "po.manage") or can(u, "inventory.transfer")):
+        raise HTTPException(403, "需要采购或调拨权限")
+    t = get_or_404(db, Transfer, tid)
+    rows = [dict(x) for x in (t.assets or [])]
+    if not 0 <= idx < len(rows):
+        raise HTTPException(404, "物资行不存在")
+    if body.asset_type is not None:
+        at = normalize_asset_type(body.asset_type)
+        if at is None:
+            raise HTTPException(400, f"物资类型需为 {' / '.join(ASSET_TYPES)}")
+        rows[idx]["asset_type"] = at
+    if body.asset_note is not None:
+        rows[idx]["note"] = body.asset_note.strip()[:300]
+    t.assets = rows
+    audit(db, u, "transfer.asset_updated", "transfer", t.id, idx=idx, row=rows[idx])
+    db.commit()
+    return {"asset_type": rows[idx]["asset_type"], "asset_note": rows[idx]["note"]}
 
 
 def cover_source(db: Session, u: User, p, t: Transfer, sku_id: str, lot_id: str | None, qty: float, reason: str = ""):
@@ -797,8 +867,9 @@ def cover_source(db: Session, u: User, p, t: Transfer, sku_id: str, lot_id: str 
 
 
 def _ship_lines(db: Session, u: User, t: Transfer, p, pairs, shortfall_reason: str = ""):
-    """来源仓管账：检查并扣减来源仓；来源地不管账（多伦多/温哥华）：只记目的仓在途。"""
-    src = db.get(Warehouse, t.from_wh)
+    """来源仓管账：检查并扣减来源仓；来源地不管账（多伦多/温哥华）：只记目的仓在途。
+    目的地不管账（Vatee 拿走、运回国内…）：从这边扣掉就算转出完成，不记在途。"""
+    src, dst = db.get(Warehouse, t.from_wh), db.get(Warehouse, t.to_wh)
     for l, qty in pairs:
         if qty <= 0:
             continue
@@ -806,9 +877,16 @@ def _ship_lines(db: Session, u: User, t: Transfer, p, pairs, shortfall_reason: s
         if src.tracked:
             cover_source(db, u, p, t, l.sku_id, l.lot_id, qty, shortfall_reason)
             txn(db, p, l.sku_id, t.from_wh, "on_hand", -qty, l.lot_id)
-        txn(db, p, l.sku_id, t.to_wh, "in_transit", qty, l.lot_id)
+        if dst.tracked:
+            txn(db, p, l.sku_id, t.to_wh, "in_transit", qty, l.lot_id)
+        else:
+            l.qty_received += qty  # 转出：对方不在本系统，发出即完成
         l.qty_shipped += qty
-    t.status = "shipped" if t.status == "requested" else t.status
+    if not dst.tracked:
+        all_out = all(x.qty_shipped >= x.qty_requested - 1e-9 for x in db.query(TransferLine).filter_by(transfer_id=t.id))
+        t.status = "received" if all_out else "partial"
+    else:
+        t.status = "shipped" if t.status == "requested" else t.status
     t.version += 1
     audit(db, u, "transfer.shipped", "transfer", t.id, posting=p.id, source_tracked=src.tracked)
 

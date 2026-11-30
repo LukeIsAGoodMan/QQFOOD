@@ -507,3 +507,20 @@ def upgrade_redesign():
         db.commit()
     finally:
         db.close()
+
+
+def upgrade_locations():
+    """一次性：加转运来源 / 去向 —— 国内干柜、Vatee 西雅图、Vatee San Jose（都不在本系统管账）。"""
+    from .models import Warehouse
+    db = SessionLocal()
+    try:
+        if not db.query(User).count() or db.get(AppSetting, "migration:locations_v2"):
+            return
+        for code, name, kind in (("CN-CONTAINER", "国内干柜", "container"), ("VATEE-SEA", "Vatee 西雅图", "partner"),
+                                 ("VATEE-SJ", "Vatee San Jose", "partner")):
+            if not db.query(Warehouse).filter_by(code=code).first():
+                db.add(Warehouse(code=code, name=name, kind=kind, tracked=False))
+        db.add(AppSetting(key="migration:locations_v2", value={"done": True}))
+        db.commit()
+    finally:
+        db.close()

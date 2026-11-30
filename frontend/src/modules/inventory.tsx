@@ -264,7 +264,7 @@ export function StockModule(_: ModProps) {
   )
 }
 
-const WH_KIND: Record<string, string> = { main: '主场地', external: '外库（第三方）', company: '公司其他地点' }
+const WH_KIND: Record<string, string> = { main: '主场地', external: '外库（第三方）', company: '公司其他地点', partner: '合作公司（如 Vatee）', container: '国内干柜' }
 
 function Warehouses({ list, onClose, onChanged }: { list: any[]; onClose: () => void; onChanged: () => void }) {
   const toast = useToast()
@@ -303,22 +303,27 @@ const TR_LABEL: Record<string, [string, string]> = { requested: ['已申请', 'g
 function NewTransfer({ master, onClose, onDone }: any) {
   const toast = useToast()
   const firstUntracked = master.warehouses.find((w: any) => !w.tracked && w.active)
-  const [f, setF] = useState<any>({ from_wh: (firstUntracked || master.warehouses.find((w: any) => w.kind === 'external'))?.id || '', to_wh: master.warehouses.find((w: any) => w.kind === 'main')?.id || '', expected_date: '', note: '', shipped_now: !!firstUntracked, lines: [{ sku_id: '', lot_id: '', lot_code: '', qty: '' }] })
+  const [f, setF] = useState<any>({ from_wh: (firstUntracked || master.warehouses.find((w: any) => w.kind === 'external'))?.id || '', to_wh: master.warehouses.find((w: any) => w.kind === 'main')?.id || '', expected_date: '', note: '', shipped_now: !!firstUntracked, lines: [{ sku_id: '', lot_id: '', lot_code: '', qty: '' }], assets: [] })
   const src = master.warehouses.find((w: any) => w.id === f.from_wh)
+  const dst = master.warehouses.find((w: any) => w.id === f.to_wh)
   const inbound = src && !src.tracked
+  const outbound = dst && !dst.tracked
+  const setAsset = (i: number, p: any) => setF({ ...f, assets: f.assets.map((a: any, j: number) => (i === j ? { ...a, ...p } : a)) })
   const save = async () => {
     try {
-      await post('/api/inv/transfers', { ...f, expected_date: f.expected_date || null, lines: f.lines.filter((l: any) => l.sku_id && l.qty).map((l: any) => ({ sku_id: l.sku_id, lot_id: inbound ? null : (l.lot_id || null), lot_code: inbound ? (l.lot_code || null) : null, qty: Number(l.qty) })) })
+      await post('/api/inv/transfers', { ...f, expected_date: f.expected_date || null, lines: f.lines.filter((l: any) => l.sku_id && l.qty).map((l: any) => ({ sku_id: l.sku_id, lot_id: inbound ? null : (l.lot_id || null), lot_code: inbound ? (l.lot_code || null) : null, qty: Number(l.qty) })),
+        assets: outbound ? [] : f.assets.filter((a: any) => a.name.trim()).map((a: any) => ({ ...a, qty: Number(a.qty) || 1, value: a.value === '' ? null : Number(a.value) })) })
       onDone(); onClose()
     } catch (e) { toast(errMsg(e), 'err') }
   }
   const setLine = (i: number, p: any) => setF({ ...f, lines: f.lines.map((l: any, j: number) => (i === j ? { ...l, ...p } : l)) })
   return (
-    <Modal open onClose={onClose} title={inbound ? `新建转运订单（来自 ${src.name}）` : '新建调拨'} wide footer={<button className="btn-primary" onClick={save}>{t('common.save')}</button>}>
+    <Modal open onClose={onClose} title={inbound ? `新建转运订单（来自 ${src.name}）` : outbound ? `转出（给 ${dst.name}）` : '新建调拨'} wide footer={<button className="btn-primary" onClick={save}>{t('common.save')}</button>}>
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="从哪里来"><select className="input" value={f.from_wh} onChange={(e) => { const w = master.warehouses.find((x: any) => x.id === e.target.value); setF({ ...f, from_wh: e.target.value, shipped_now: w && !w.tracked }) }}>
           {master.warehouses.filter((w: any) => w.active).map((w: any) => <option key={w.id} value={w.id}>{w.name}{w.tracked ? '' : '（来源地）'}</option>)}</select></Field>
-        <Field label="到哪里"><select className="input" value={f.to_wh} onChange={(e) => setF({ ...f, to_wh: e.target.value })}>{master.warehouses.filter((w: any) => w.tracked && w.active).map((w: any) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></Field>
+        <Field label="到哪里"><select className="input" value={f.to_wh} onChange={(e) => { const w = master.warehouses.find((x: any) => x.id === e.target.value); setF({ ...f, to_wh: e.target.value, shipped_now: w && !w.tracked ? true : f.shipped_now }) }}>
+          {master.warehouses.filter((w: any) => w.active && (w.tracked || !inbound)).map((w: any) => <option key={w.id} value={w.id}>{w.name}{w.tracked ? '' : '（转出，如 Vatee 拿走）'}</option>)}</select></Field>
         <Field label="预计到货"><input type="date" className="input" value={f.expected_date} onChange={(e) => setF({ ...f, expected_date: e.target.value })} /></Field>
       </div>
       <div className="mt-3 space-y-2">
@@ -333,9 +338,24 @@ function NewTransfer({ master, onClose, onDone }: any) {
         ))}
         <button className="btn-ghost btn-sm" onClick={() => setF({ ...f, lines: [...f.lines, { sku_id: '', lot_id: '', lot_code: '', qty: '' }] })}><Plus size={14} />加一行</button>
       </div>
+      {!outbound && (
+        <div className="mt-3 rounded-lg border border-dashed border-slate-300 p-2">
+          <div className="text-sm font-semibold">柜里的设备 / 机器 / 生产用具（不进库存）</div>
+          <p className="text-xs text-slate-500">记到「场地与物资」，不记成本；知道价值可以填估价。</p>
+          {f.assets.map((a: any, i: number) => (
+            <div key={i} className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-[2fr_0.8fr_1.2fr_1fr]">
+              <input className="input col-span-2 sm:col-span-1" placeholder="名称，如 真空包装机" value={a.name} onChange={(e) => setAsset(i, { name: e.target.value })} />
+              <input className="input" type="number" inputMode="decimal" placeholder="数量" value={a.qty} onChange={(e) => setAsset(i, { qty: e.target.value })} />
+              <select className="input" aria-label="物资类型" value={a.asset_type} onChange={(e) => setAsset(i, { asset_type: e.target.value })}><option value="">类型（按名称猜）</option>{['场地建设', '设备', '生产材料', '机器', '办公用品'].map((x) => <option key={x}>{x}</option>)}</select>
+              <input className="input" type="number" inputMode="decimal" placeholder="估价 $（可空）" value={a.value} onChange={(e) => setAsset(i, { value: e.target.value })} />
+            </div>
+          ))}
+          <button className="btn-ghost btn-sm mt-1" onClick={() => setF({ ...f, assets: [...f.assets, { name: '', qty: '1', asset_type: '', value: '' }] })}><Plus size={14} />加一件物资</button>
+        </div>
+      )}
       <Field label="备注（车次、柜号、BOL 等）"><input className="input" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
       <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={f.shipped_now} onChange={(e) => setF({ ...f, shipped_now: e.target.checked })} />对方已经发出：按单据数量直接记为「在途」</label>
-      <p className="mt-2 text-xs text-slate-500">{inbound
+      <p className="mt-2 text-xs text-slate-500">{outbound ? `${dst.name} 不在本系统管账：发出就从这边扣掉，算转出完成，不记在途、不记收入（转运代销单独看）。` : inbound
         ? `转运订单只记数量、不记成本。${src.name} 不在本系统管账：不会检查或扣减那边的库存，只在目的地记在途；到货时现场签收，短少/破损自动生成差异任务。装箱单、BOL、报关单可在调拨单里上传。`
         : '调拨申请不改变库存；实际发运才从来源仓扣减并进入在途。'}</p>
     </Modal>
@@ -449,7 +469,7 @@ export function TransfersModule(_: ModProps) {
         {list.data.map((tr: any) => (
           <button key={tr.id} onClick={() => setDetail(tr.id)} className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-slate-200 p-3 text-left text-sm hover:bg-slate-50 active:bg-slate-50">
             <span className="font-mono font-medium">{tr.code}</span>
-            {tr.inbound && <Badge color="purple">转运</Badge>}
+            {tr.inbound && <Badge color="purple">转运</Badge>}{tr.outbound && <Badge color="purple">转出</Badge>}{tr.assets?.length > 0 && <Badge>物资 {tr.assets.length}</Badge>}
             <Badge color={TR_LABEL[tr.status][1]}>{TR_LABEL[tr.status][0]}</Badge>
             <span className="text-slate-500">{tr.from_name} → {tr.to_name}</span>
             <span className="text-xs text-slate-400">{tr.lines.map((l: any) => `${l.sku_code} ×${num(l.qty_requested)}`).join('，')}</span>

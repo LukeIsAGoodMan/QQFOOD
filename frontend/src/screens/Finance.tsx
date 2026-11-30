@@ -48,7 +48,7 @@ export function FinanceScreen() {
       {!r ? <Spinner /> : (
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <Tile k="收入（已签收）" v={money(r.revenue)} />
+            <Tile k="597 收入（已签收）" v={money(r.revenue)} />
             <Tile k="毛利" v={money(r.gross_profit)} sub={`毛利率 ${pct(r.gross_margin_pct)}`} />
             <Tile k="经营利润" v={money(r.operating_profit)} sub={`利润率 ${pct(r.operating_margin_pct)}`} bad={r.operating_profit < 0} />
             <Tile k="扣一次性投入后" v={money(r.profit_after_capital)} sub={`投入 ${money(r.capital_total)}`} bad={r.profit_after_capital < 0} />
@@ -61,7 +61,8 @@ export function FinanceScreen() {
             </div>
           )}
           <section className="card p-3 sm:p-4" aria-label="利润表">
-            <h2 className="mb-2 font-semibold">利润表</h2>
+            <h2 className="mb-2 font-semibold">597 利润表</h2>
+            <p className="mb-1 text-xs text-slate-500">只算 597 自营：直接转卖的肉、菜、调料、叉烧针等，加上 597 自己加工的肉和菜。干柜干货、冻货、Vatee 相关的在下面「转运代销」单独看。</p>
             <Row k="收入" v={r.revenue} strong />
             <Row k="− 原料成本（卖出去的货）" v={-r.cogs} />
             <Row k="= 毛利" v={r.gross_profit} strong line />
@@ -77,7 +78,7 @@ export function FinanceScreen() {
           </section>
 
           <section aria-label="每个产品">
-            <h2 className="mb-2 font-semibold">每个产品赚多少</h2>
+            <h2 className="mb-2 font-semibold">597 每个产品赚多少</h2>
             <div className="space-y-2">
               {r.products.map((x: any) => (
                 <div key={x.sku_id} className={`card p-3 text-sm ${x.review_price ? 'border-l-4 border-l-red-500' : ''}`}>
@@ -102,6 +103,32 @@ export function FinanceScreen() {
             <p className="mt-2 text-xs text-slate-400">原料成本 = 卖出数量 × 单位成本；自己做的产品单位成本 = 投入原料成本 ÷ 产出（损耗已算进去）。人工没有分到每个产品，只算在总利润里。低于毛利提醒线（{r.settings.margin_alert_pct}%）的标红。</p>
           </section>
 
+          <section className="card p-3 text-sm sm:p-4" aria-label="转运代销">
+            <h2 className="font-semibold">转运代销（干柜干货 / 冻货 / Vatee）</h2>
+            <p className="text-xs text-slate-500">单独记，不进 597 利润表，不分摊人工和费用。大多没有进价（成本按 0）。</p>
+            <div className="mt-2 grid grid-cols-3 gap-1 text-center text-xs">
+              {[['卖出收入', r.transit.revenue], ['已知成本', r.transit.cost], ['差额', r.transit.gross]].map(([k, v]: any) => (
+                <div key={k} className="rounded bg-slate-50 py-1.5"><div className="text-slate-400">{k}</div><div className="font-semibold">{money(v)}</div></div>
+              ))}
+            </div>
+            {r.transit.products.length > 0 && <div className="mt-2 space-y-1">{r.transit.products.map((x: any) => (
+              <div key={x.sku_id} className="flex flex-wrap gap-x-2 border-t pt-1 text-xs"><span className="font-medium">{x.sku}</span><span className="text-slate-500">卖 {num(x.qty)} {x.unit}</span>
+                <span className="ml-auto">{money(x.revenue)}{x.basis !== 'none' && ` · 成本 ${money(x.cost)}`}</span></div>
+            ))}</div>}
+            {r.transit.moves.length > 0 && <div className="mt-3">
+              <div className="text-xs font-semibold text-slate-600">这段时间转进 / 转出</div>
+              {r.transit.moves.map((m: any) => (
+                <div key={m.partner} className="mt-1 rounded bg-slate-50 p-2 text-xs">
+                  <div className="font-medium">{m.partner} <span className="font-normal text-slate-400">{m.transfers.join('、')}</span></div>
+                  {m.in.length > 0 && <div>转进：{m.in.map((x: any) => `${x.sku} ${num(x.qty)} ${x.unit}`).join('、')}</div>}
+                  {m.out.length > 0 && <div>转出：{m.out.map((x: any) => `${x.sku} ${num(x.qty)} ${x.unit}`).join('、')}</div>}
+                  {m.assets > 0 && <div className="text-slate-500">另有设备 / 机器等 {m.assets} 件（记在场地与物资）</div>}
+                </div>
+              ))}
+            </div>}
+            {!r.transit.products.length && !r.transit.moves.length && <div className="mt-2 text-xs text-slate-400">这段时间没有</div>}
+          </section>
+
           {r.shipped_unsigned.count > 0 && (
             <section className="card p-3 text-sm" aria-label="已发未签收">
               <div className="flex items-center gap-2 font-semibold"><AlertTriangle size={16} className="text-amber-600" />已发出、客户还没签收：{r.shipped_unsigned.count} 张 {money(r.shipped_unsigned.amount)}</div>
@@ -123,12 +150,12 @@ export function FinanceScreen() {
       )}
       {tr.data && (
         <section className="card mt-4 p-3 text-sm" aria-label="最近 6 个月">
-          <h2 className="mb-2 font-semibold">最近 6 个月</h2>
+          <h2 className="mb-2 font-semibold">最近 6 个月（597；转运代销只列收入）</h2>
           <table className="w-full text-xs">
-            <thead><tr className="text-slate-400"><th className="text-left font-normal">月份</th><th className="text-right font-normal">收入</th><th className="text-right font-normal">原料</th><th className="text-right font-normal">人工</th><th className="text-right font-normal">经营利润</th></tr></thead>
+            <thead><tr className="text-slate-400"><th className="text-left font-normal">月份</th><th className="text-right font-normal">收入</th><th className="text-right font-normal">原料</th><th className="text-right font-normal">人工</th><th className="text-right font-normal">经营利润</th><th className="text-right font-normal">转运代销</th></tr></thead>
             <tbody>{tr.data.map((x: any) => (
               <tr key={x.month} className="border-t"><td className="py-1.5">{x.month}</td><td className="text-right">{money(x.revenue)}</td><td className="text-right">{money(x.cogs)}</td><td className="text-right">{money(x.labor)}</td>
-                <td className={`text-right font-semibold ${x.operating_profit < 0 ? 'text-red-600' : ''}`}>{money(x.operating_profit)}</td></tr>
+                <td className={`text-right font-semibold ${x.operating_profit < 0 ? 'text-red-600' : ''}`}>{money(x.operating_profit)}</td><td className="text-right text-slate-500">{money(x.transit_revenue)}</td></tr>
             ))}</tbody>
           </table>
         </section>

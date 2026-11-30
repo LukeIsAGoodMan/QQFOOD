@@ -142,7 +142,7 @@ def test_RD04_migration_moves_old_data_once(client, login):
     db = SessionLocal()
     try:
         assert db.query(Sku).filter_by(code="RD-OLD-BOX").one().category == "未分类"
-        assert db.query(Sku).filter_by(code="RD-OLD-SAUCE").one().category == "调料"
+        assert db.query(Sku).filter_by(code="RD-OLD-SAUCE").one().category == "干货"
         assert db.query(PurchaseOrder).filter_by(code="PO-RD-OLD").one().category == "daily_expense"
         moved = db.get(AppSetting, "migration:redesign_v1").value
         assert moved["skus"]["RD-OLD-BOX"] == ["生产用品", "未分类"] and moved["pos"]["PO-RD-OLD"] == ["设备", "daily_expense"]

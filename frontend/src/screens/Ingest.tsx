@@ -4,7 +4,7 @@ import { ArrowLeft, Check, GitMerge, Plus, Trash2, X } from 'lucide-react'
 import { get, post, upload } from '../lib/api'
 import { dt } from '../lib/fmt'
 import { Badge, Empty, Field, Spinner, Tabs, errMsg, useLoad, useToast } from '../components/ui'
-import { PickButtons, Preview } from '../components/Evidence'
+import { EvImg, PickButtons, Preview } from '../components/Evidence'
 import { BatchDetail, BatchList } from './Batches'
 
 const ST: Record<string, [string, string]> = {
@@ -143,7 +143,7 @@ function ItemDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <div>
-          {ev?.readable && ev.mime?.startsWith('image/') && <img src={ev.url} className="max-h-[60vh] w-full cursor-zoom-in rounded object-contain ring-1 ring-slate-200" onClick={() => setPv(ev)} alt="" />}
+          {ev?.readable && ev.mime?.startsWith('image/') && <EvImg src={ev.url} className="max-h-[60vh] w-full cursor-zoom-in rounded object-contain ring-1 ring-slate-200" onClick={() => setPv(ev)} alt="" />}
           {ev?.readable && ev.mime === 'application/pdf' && <><iframe title="pdf" src={ev.url} className="hidden h-[60vh] w-full rounded border sm:block" /><a className="btn-secondary w-full sm:hidden" href={ev.url} target="_blank" rel="noreferrer">打开 PDF 原件</a></>}
           {ev && !ev.readable && <div className="rounded bg-slate-100 p-6 text-center text-sm text-slate-500">受限资料</div>}
           {ev?.readable && ev.mime === 'text/plain' && <TextPreview url={ev.url} />}
@@ -229,7 +229,7 @@ export function Ingest() {
           <div className={`space-y-1 ${sel ? 'hidden lg:block' : ''}`}>
             {(list.data || []).map((it: any) => (
               <button key={it.id} onClick={() => setSel(it.id)} className={`flex w-full items-center gap-2 rounded p-2 text-left text-sm ${sel === it.id ? 'bg-brand-50' : 'hover:bg-slate-50'}`}>
-                {it.evidence?.mime?.startsWith('image/') && it.evidence.url ? <img src={it.evidence.url} className="h-10 w-10 rounded object-cover" alt="" /> : <div className="h-10 w-10 rounded bg-slate-100" />}
+                {it.evidence?.mime?.startsWith('image/') && it.evidence.url ? <EvImg src={it.evidence.url} className="h-10 w-10 rounded object-cover" alt="" /> : <div className="h-10 w-10 rounded bg-slate-100" />}
                 <div className="min-w-0 flex-1"><div className="truncate">{it.evidence?.title}</div><div className="text-xs text-slate-400">{dt(it.created_at)} · {it.created_by}</div></div>
                 <div className="flex flex-col items-end gap-1"><Badge color={ST[it.status][1]}>{ST[it.status][0]}</Badge>{it.source === 'agent' && <Badge color="purple">AI 助手</Badge>}</div>
               </button>

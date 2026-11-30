@@ -263,10 +263,40 @@ class OLineIn(BaseModel):
     factor: float | None = None
 
 
+PO_KIND = {"formal": "正式 PO", "handwritten": "手写 PO", "none": "没有 PO（急单）", "waived": "不用补 PO"}
+
+
+def po_kind_of(so) -> str:
+    """PO 情况：录了正式 PO 号（6 位以上数字）就算正式；手写 / 没有 PO 的要提醒找大统华补。"""
+    formal = bool(re.fullmatch(r"\d{6,}", (so.po_no or "").strip()))
+    k = so.po_kind or ""
+    if k in ("handwritten", "none", "") and formal:
+        return "formal"
+    if k:
+        return k
+    return "none" if not (so.po_no or "").strip() else "handwritten"
+
+
+def tolerance_pct(db: Session) -> float:
+    from ..models import AppSetting
+    st = db.get(AppSetting, "orders")
+    return float((st.value or {}).get("qty_tolerance_pct", 10)) if st else 10.0
+
+
+def variance(l, tol: float) -> dict:
+    """实发和 PO 的差：10% 以内一般没关系；差得多一般第二天补送。还没发的行不算。"""
+    if l.qty_shipped <= 1e-9 or not l.qty_ordered:
+        return {"pct": None, "level": ""}
+    pct = round(100 * (l.qty_shipped - l.qty_ordered) / l.qty_ordered, 1)
+    level = "exact" if abs(pct) < 0.05 else "ok" if abs(pct) <= tol + 1e-9 else ("big_short" if pct < 0 else "big_over")
+    return {"pct": pct, "level": level}
+
+
 class OrderIn(BaseModel):
     customer_id: str
     site_id: str | None = None
     po_no: str = ""
+    po_kind: str = ""  # handwritten 手写 / none 没有 PO（急单）；不填按 PO 号推断
     po_date: str | None = None
     required_date: str | None = None
     category: str = ""
@@ -292,7 +322,10 @@ def create_order(db: Session, u: User, body: OrderIn, source: str = "manual") ->
     if not body.lines:
         raise HTTPException(400, "订单没有任何行")
     main = db.query(Warehouse).filter_by(kind="main").first()
+    if body.po_kind and body.po_kind not in PO_KIND:
+        raise HTTPException(400, "PO 情况需为 正式 / 手写 / 没有 PO")
     so = SalesOrder(code=_code(db, SalesOrder, "SO"), customer_id=cust.id, site_id=body.site_id, po_no=body.po_no.strip(), po_date=body.po_date,
+                    po_kind=body.po_kind,
                     required_date=body.required_date, category=body.category, note=body.note, source=source, created_by=u.id,
                     warehouse_id=main.id if main else None)
     db.add(so)
@@ -391,7 +424,7 @@ def fefo_lots(db: Session, sku_id: str, wh_id: str):
     return out
 
 
-def line_out(db, l: SOLine, so: SalesOrder, skus, detail=False, delivered=None):
+def line_out(db, l: SOLine, so: SalesOrder, skus, detail=False, delivered=None, tol: float = 10.0):
     sku = skus.get(l.sku_id)
     remaining = ff.line_remaining(l)
     shipped_amount = round(max(l.qty_shipped - l.qty_rejected, 0) * l.price, 2)
@@ -402,7 +435,7 @@ def line_out(db, l: SOLine, so: SalesOrder, skus, detail=False, delivered=None):
          "qty_rejected": l.qty_rejected, "reject_reason": l.reject_reason, "remaining": round(remaining, 3), "shipped_amount": shipped_amount,
          "qty_delivered": (delivered or {}).get(l.id, 0.0), "qty_closed": l.qty_closed, "balance_status": l.balance_status,
          "balance_label": ff.BALANCE.get(l.balance_status, ("", False))[0], "balance_reason": l.balance_reason, "balance_ref": l.balance_ref,
-         "balance_at": l.balance_at, "base_per_unit": l.factor, "base_needed": ff.to_base(remaining, l.factor)}
+         "balance_at": l.balance_at, "base_per_unit": l.factor, "base_needed": ff.to_base(remaining, l.factor), "variance": variance(l, tol)}
     if detail and sku and so.warehouse_id:
         need_base = remaining * l.factor
         avail = available_base(db, sku.id, so.warehouse_id)
@@ -446,6 +479,7 @@ def order_out(db: Session, so: SalesOrder, u: User | None = None, detail=True, n
     owing = open_ and any(ff.owes(l) and l.balance_status != "backordered" for l in lines)
     delivered = ff.delivered_qty(db, so)
     pst = ff.po_status(so, lines)
+    tol = tolerance_pct(db)
     ships = db.query(Shipment).filter_by(order_id=so.id).order_by(Shipment.shipped_at).all()
     latest = ships[-1] if ships else None
     d = {"id": so.id, "code": so.code, "po_no": so.po_no, "po_date": so.po_date, "required_date": so.required_date, "category": so.category,
@@ -455,6 +489,9 @@ def order_out(db: Session, so: SalesOrder, u: User | None = None, detail=True, n
          "overdue": bool(owing and so.required_date and so.required_date < t),
          "due_soon": bool(owing and so.required_date and t <= so.required_date <= (today() + timedelta(days=1)).isoformat()),
          "po_status": pst, "po_status_label": ff.PO_STATUS[pst],
+         "po_kind": po_kind_of(so), "po_kind_label": PO_KIND[po_kind_of(so)],
+         "needs_po": so.status != "cancelled" and po_kind_of(so) in ("handwritten", "none"),
+         "big_variance": any(variance(l, tol)["level"] in ("big_short", "big_over") for l in lines),
          "latest_delivery": {"code": latest.code, "status": latest.status, "label": ff.SH_STATUS.get(latest.status, latest.status),
                              "delivered_on": latest.delivered_on} if latest else None,
          "delivered_amount": round(sum(delivered.get(l.id, 0) * l.price for l in lines), 2),
@@ -472,7 +509,7 @@ def order_out(db: Session, so: SalesOrder, u: User | None = None, detail=True, n
         "note": so.note, "warehouse": wh.name if wh else None, "warehouse_id": so.warehouse_id, "vendor_no": cust.vendor_no,
         "invoice_email": cust.invoice_email,
         "site_detail": {k: getattr(site, k) for k in ("name", "store_no", "address", "dept", "contact", "phone", "email")} if site else None,
-        "lines": [line_out(db, l, so, skus, detail=True, delivered=delivered) for l in lines],
+        "lines": [line_out(db, l, so, skus, detail=True, delivered=delivered, tol=tol) for l in lines],
         "shipments": [shipment_out(db, s, by_id, names) for s in shipments],
         "exceptions": [{**e, "by_name": names.get(e.get("by"))} for e in (so.exceptions or [])],
         "can": {"manage": bool(u and can(u, "order.manage")), "ship": bool(u and can(u, "order.ship"))},
@@ -493,6 +530,30 @@ def list_orders(status: str | None = None, open_only: bool = False, u: User = De
     return rows
 
 
+class OrderSettingsIn(BaseModel):
+    qty_tolerance_pct: float
+
+
+@router.get("/settings/qty")
+def get_order_settings(u: User = Depends(current_user), db: Session = Depends(get_db)):
+    return {"qty_tolerance_pct": tolerance_pct(db)}
+
+
+@router.put("/settings/qty")
+def put_order_settings(body: OrderSettingsIn, u: User = Depends(current_user), db: Session = Depends(get_db)):
+    """数量差异允许范围（默认 10%）：多发在这以内不用写原因；少发在这以内标「差异小」，差得多提示补送。"""
+    require(u, "order.manage")
+    from ..models import AppSetting
+    if not 0 <= body.qty_tolerance_pct <= 50:
+        raise HTTPException(400, "允许范围需在 0-50% 之间")
+    st = db.get(AppSetting, "orders") or AppSetting(key="orders", value={})
+    st.value, st.updated_by, st.updated_at = {**(st.value or {}), "qty_tolerance_pct": body.qty_tolerance_pct}, u.id, _now()
+    db.merge(st)
+    audit(db, u, "settings.orders", "setting", "orders", qty_tolerance_pct=body.qty_tolerance_pct)
+    db.commit()
+    return {"qty_tolerance_pct": body.qty_tolerance_pct}
+
+
 @router.get("/{oid}")
 def get_order(oid: str, u: User = Depends(current_user), db: Session = Depends(get_db)):
     return order_out(db, get_or_404(db, SalesOrder, oid, "订单不存在"), u)
@@ -500,6 +561,8 @@ def get_order(oid: str, u: User = Depends(current_user), db: Session = Depends(g
 
 class OrderPatch(BaseModel):
     version: int
+    po_kind: str | None = None
+    po_kind_reason: str = ""  # 标「不用补 PO」时写原因
     po_no: str | None = None
     po_date: str | None = None
     required_date: str | None = None
@@ -517,6 +580,13 @@ def apply_order_patch(db: Session, u: User, so: SalesOrder, body: OrderPatch, vi
         if dup and dup.id != so.id:
             raise HTTPException(409, f"这张 PO 已录入：{dup.code}")
         body.po_no = body.po_no.strip()
+    if body.po_kind is not None and body.po_kind != so.po_kind:
+        if body.po_kind and body.po_kind not in PO_KIND:
+            raise HTTPException(400, "PO 情况需为 正式 / 手写 / 没有 PO / 不用补")
+        if body.po_kind == "waived":
+            _add_exc(db, so, u, "不用补正式 PO", body.po_kind_reason)
+        changed["po_kind"] = [so.po_kind, body.po_kind]
+        so.po_kind = body.po_kind
     for k in ("po_no", "po_date", "required_date", "note", "warehouse_id"):
         v = getattr(body, k)
         if v is not None and v != getattr(so, k):
@@ -632,6 +702,7 @@ def ship(oid: str, body: ShipIn, u: User = Depends(current_user), db: Session = 
     if body.historical and not body.historical_reason.strip():
         raise HTTPException(400, "历史补录不扣库存，需写明原因（如：11/5 期初盘点的 81 箱已是扣掉这次送货后的净结存）")
     shipped_on = (body.shipped_on or today().isoformat())[:10]
+    tol = tolerance_pct(db)
     try:
         p = begin_posting(db, u, body.idempotency_key, "issue_historical" if body.historical else "issue", "order", so.po_no, f"{so.code} PO {so.po_no}")
     except Dup:
@@ -706,8 +777,8 @@ def ship(oid: str, body: ShipIn, u: User = Depends(current_user), db: Session = 
                 lots_used.append({"lot_id": pk.lot_id, "lot_code": db.get(Lot, pk.lot_id).lot_code if pk.lot_id else "(无批次)", "qty": pk.qty})
             base_total = ff.q4(sum(ff.D(pk.qty) for pk in picks))
             qty_units = ff.to_order_units(base_total, l.factor)
-            if l.qty_shipped + qty_units > l.qty_ordered + 1e-6:
-                over.append(f"第 {l.line_no} 行 发 {round(l.qty_shipped + qty_units, 2)} 超过订量 {l.qty_ordered}")
+            if l.qty_shipped + qty_units > l.qty_ordered * (1 + tol / 100) + 1e-6:  # 10% 以内的多发一般没关系
+                over.append(f"第 {l.line_no} 行 发 {round(l.qty_shipped + qty_units, 2)} 超过订量 {l.qty_ordered} 的 {tol:g}%")
             l.qty_shipped = ff.q4(ff.D(l.qty_shipped) + ff.D(qty_units))
             shipped_rows.append({"line_id": l.id, "qty": qty_units, "base_qty": base_total, "picks": lots_used, "lots": [x["lot_code"] for x in lots_used]})
     if not shipped_rows:

@@ -1110,7 +1110,26 @@ def assets(type: str | None = None, q: str = "", u: User = Depends(current_user)
                      "qty": l.qty_ordered, "unit": l.unit, "unit_price": l.unit_price, "amount": amt, "asset_type": l.asset_type,
                      "asset_note": l.asset_note, "date": po.purchase_date or (po.created_at.astimezone(SITE_TZ).date().isoformat() if po.created_at else None),
                      "status": po.status, "status_label": STATUS_LABEL[po.status], "payment_label": PAY_LABEL[po.payment_status],
-                     "has_doc": bool(_ev_any(db, "po", po.id, ["发票", "收据"]))})
+                     "has_doc": bool(_ev_any(db, "po", po.id, ["发票", "收据"])), "source": "purchase"})
+    # 转运单（国内干柜等）里运来的设备、机器、生产用具：不记成本（有估价就显示估价）
+    from ..models import Transfer, Warehouse
+    whs = {w.id: w for w in db.query(Warehouse)}
+    for t in db.query(Transfer).filter(Transfer.status != "cancelled"):
+        for i, a in enumerate(t.assets or []):
+            if n and n not in f"{a['name']} {t.code} {a.get('note', '')} {whs[t.from_wh].name if t.from_wh in whs else ''}".lower():
+                continue
+            amt = round(a.get("value") or 0, 2)
+            key = a.get("asset_type") if a.get("asset_type") in by_type else ""
+            by_type[key]["amount"] += amt
+            by_type[key]["count"] += 1
+            if type is not None and (a.get("asset_type") or "") != type:
+                continue
+            rows.append({"line_id": f"tr:{t.id}:{i}", "po_id": None, "transfer_id": t.id, "po_code": t.code, "item_name": a["name"],
+                         "supplier": f"转运：{whs[t.from_wh].name}" if t.from_wh in whs else "转运", "qty": a["qty"], "unit": a.get("unit", "件"),
+                         "unit_price": None, "amount": amt, "valued": a.get("value") is not None, "asset_type": a.get("asset_type", ""),
+                         "asset_note": a.get("note", ""), "date": t.created_at.astimezone(SITE_TZ).date().isoformat() if t.created_at else None,
+                         "status": t.status, "status_label": "转运", "payment_label": "不记成本",
+                         "has_doc": bool(_ev_any(db, "transfer", t.id, ["装箱单", "BOL", "报关单", "附件", "签收单", "发货单"])), "source": "transfer"})
     rows.sort(key=lambda r: (r["date"] or "", r["po_code"]), reverse=True)
     summary = [{**v, "amount": round(v["amount"], 2), "label": v["type"] or "待分类"} for v in by_type.values()]
     return {"rows": rows, "summary": summary, "types": ASSET_TYPES}

@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type React from 'react'
 import { Link } from 'react-router-dom'
 import { Camera, Check, FileText, Library, Lock, Paperclip, RefreshCw, RotateCw, Unlink, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { get, post, upload } from '../lib/api'
@@ -89,8 +90,22 @@ export function PickButtons({ onFiles, onLibrary, compact }: { onFiles: (f: File
 
 function Thumb({ l, onClick }: { l: any; onClick: () => void }) {
   if (!l.readable) return <div className="flex h-14 w-14 items-center justify-center rounded bg-slate-100"><Lock size={18} className="text-slate-400" /></div>
-  if (l.mime?.startsWith('image/') && l.mime !== 'image/heic') return <img src={l.url} onClick={onClick} loading="lazy" className="h-14 w-14 cursor-pointer rounded object-cover ring-1 ring-slate-200" alt={l.title} />
+  if (l.mime?.startsWith('image/') && l.mime !== 'image/heic') return <EvImg src={l.url} onClick={onClick} loading="lazy" className="h-14 w-14 cursor-pointer rounded object-cover ring-1 ring-slate-200" alt={l.title} />
   return <button onClick={onClick} className="flex h-14 w-14 items-center justify-center rounded bg-slate-100 text-[10px] text-slate-500"><FileText size={20} /></button>
+}
+
+/** 证据图片：链接过期（页面开着放久了 / 手机隔天恢复）会自动换新链接再试一次；还不行才算失败。 */
+export function EvImg({ src, onFail, ...rest }: { src: string; onFail?: () => void } & Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'src'>) {
+  const [cur, setCur] = useState(src)
+  const [tried, setTried] = useState(false)
+  useEffect(() => { setCur(src); setTried(false) }, [src])
+  const vid = /\/api\/files\/([^?]+)/.exec(src || '')?.[1]
+  const retry = async () => {
+    if (tried || !vid) { onFail?.(); return }
+    setTried(true)
+    try { const r = await get(`/api/evidence/versions/${vid}/url`); setCur(r.url) } catch { onFail?.() }
+  }
+  return <img {...rest} src={cur} onError={retry} />
 }
 
 export function Preview({ link, onClose }: { link: any; onClose: () => void }) {
@@ -116,8 +131,9 @@ export function Preview({ link, onClose }: { link: any; onClose: () => void }) {
             <button className="btn-secondary btn-sm" onClick={() => setZoom((z) => Math.max(z - 0.25, 0.25))}><ZoomOut size={14} /></button>
             <button className="btn-secondary btn-sm" onClick={() => setRot((r) => (r + 90) % 360)}><RotateCw size={14} /></button>
           </div>
-          <div className="flex max-h-[70dvh] justify-center overflow-auto rounded bg-slate-100 p-2">
-            <img src={link.url} onError={() => setFailed(true)} style={{ transform: `scale(${zoom}) rotate(${rot}deg)`, transformOrigin: 'center top' }} className="max-w-full transition" alt="" />
+          <div className="flex max-h-[70dvh] items-start justify-center overflow-auto rounded bg-slate-100 p-2">
+            {/* 不让 flex 把图片拉伸：保持原比例 */}
+            <EvImg src={link.url} onFail={() => setFailed(true)} style={{ transform: `scale(${zoom}) rotate(${rot}deg)`, transformOrigin: 'center top' }} className="h-auto max-w-full shrink-0 self-start object-contain transition" alt="" />
           </div>
         </>
       )}
@@ -145,7 +161,7 @@ function LibraryPicker({ open, onClose, onPick }: { open: boolean; onClose: () =
       <div className="space-y-1">
         {(data || []).map((e: any) => (
           <button key={e.evidence_id} onClick={() => onPick(e.evidence_id)} className="flex w-full items-center gap-3 rounded p-2 text-left hover:bg-slate-50">
-            {e.url ? <img src={e.url} className="h-10 w-10 rounded object-cover" alt="" /> : <FileText className="h-10 w-10 p-2 text-slate-400" />}
+            {e.url ? <EvImg src={e.url} className="h-10 w-10 rounded object-cover" alt="" /> : <FileText className="h-10 w-10 p-2 text-slate-400" />}
             <div className="min-w-0 flex-1"><div className="truncate text-sm">{e.title}</div><div className="text-xs text-slate-400">{dt(e.uploaded_at)} {e.sensitivity !== 'normal' && `· ${e.sensitivity}`}</div>
               {e.where?.length > 0 && <div className="truncate text-xs text-slate-500">挂在：{e.where.join('；')}</div>}</div>
           </button>

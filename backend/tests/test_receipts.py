@@ -19,9 +19,9 @@ def test_RCP01_receipt_to_purchase_and_stock(client, login):
     ops = login("ops")
     enable(client, login, "ops")
     _, tok = connect(client, "ops")
-    sp = client.post("/api/inv/skus", json={"name": "五香粉", "category": "干货", "base_unit": "袋", "tnt_item_no": "530001"}, headers=ops).json()
+    sp = client.post("/api/inv/skus", json={"name": "五香粉", "category": "调料", "base_unit": "袋", "tnt_item_no": "530001"}, headers=ops).json()
     s = next(x for x in M(client, ops)["skus"] if x["id"] == sp["id"])
-    assert s["category"] == "调料" and s["usage"] == ""                                # 旧写法 干货 → 调料；不再预设用途
+    assert s["category"] == "调料" and s["usage"] == ""                                # 不再预设用途
     res = call(client, tok, "propose_purchase_receipt", {"meta": RECEIPT, "source_summary": "11/12 Costco 小票", "proof_note": "小票照片已让用户上传", "lines": [
         {"party_name": "FIVE SPICE PWD", "party_code": "88001", "qty": 10, "unit": "袋", "unit_price": 5, "amount": 50, "sku_code": s["code"], "self_qty": 4},
         {"party_name": "NITRILE GLOVES", "qty": 1, "amount": 10, "usage": "expense"},
