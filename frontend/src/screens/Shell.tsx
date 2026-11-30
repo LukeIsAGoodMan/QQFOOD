@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import {
   Bell, BookUser, Boxes, ClipboardCheck, Database, Factory, Gauge, Hammer, Home, Inbox, Kanban, LayoutDashboard, ListChecks,
   LogOut, Menu, ScrollText, Search, Settings, ShieldCheck, ShoppingCart, Table, Thermometer, Truck, Users as UsersIcon, Wrench, X, Car, UserPlus, FileText,
-  History, CalendarDays,
+  History, CalendarDays, Clock,
 } from 'lucide-react'
 import { get, post } from '../lib/api'
 import { useAuth } from '../lib/auth'
@@ -47,6 +47,7 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
       <div className="space-y-0.5">
         {link('/', <Home size={18} />, t('nav.home'))}
         {link('/calendar', <CalendarDays size={18} />, '日历')}
+        {can('labor.manage') && link('/labor', <Clock size={18} />, '工时')}
         {link('/ingest', <Inbox size={18} />, t('nav.ingest'))}
         {link('/notebook', <BookUser size={18} />, t('nav.notebook'))}
         {(me?.role === 'boss' || me?.role === 'sys_admin') && link('/backfill', <History size={18} />, '历史补录')}

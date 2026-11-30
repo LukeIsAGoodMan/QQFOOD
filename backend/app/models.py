@@ -923,3 +923,37 @@ class ProductionSchedule(Base):
     created_by: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = TS()
     updated_at: Mapped[datetime] = TS()
+
+
+# ---------- 工人工时（主管 / 老板录入；按时薪 + 加州加班规则算人工） ----------
+class Worker(Base):
+    __tablename__ = "workers"
+    id: Mapped[str] = _id("wk")
+    name: Mapped[str] = mapped_column(String(100))
+    hourly_rate: Mapped[float] = mapped_column(Float, default=0)  # 美元 / 小时；改了只影响之后新录的工时
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    note: Mapped[str] = mapped_column(String(300), default="")
+    created_by: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = TS()
+    updated_at: Mapped[datetime] = TS()
+
+
+class TimeEntry(Base):
+    """一段上班：哪天、几点到几点、午饭几分钟。时薪记录当时的（以后调薪不改历史）。"""
+    __tablename__ = "time_entries"
+    id: Mapped[str] = _id("te")
+    worker_id: Mapped[str] = mapped_column(ForeignKey("workers.id"), index=True)
+    day: Mapped[str] = mapped_column(String(10), index=True)
+    clock_in: Mapped[str] = mapped_column(String(5))   # HH:MM
+    clock_out: Mapped[str] = mapped_column(String(5))  # HH:MM；早于上班时间 = 跨夜到第二天
+    lunch_min: Mapped[int] = mapped_column(Integer, default=30)
+    hours: Mapped[float] = mapped_column(Float)
+    rate: Mapped[float] = mapped_column(Float)
+    note: Mapped[str] = mapped_column(String(300), default="")
+    status: Mapped[str] = mapped_column(String(16), default="active")  # active | voided
+    void_reason: Mapped[str] = mapped_column(String(300), default="")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_by: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = TS()
+    updated_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    updated_at: Mapped[datetime] = TS()

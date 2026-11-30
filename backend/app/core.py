@@ -96,6 +96,7 @@ PERMS: dict[str, set[str]] = {
     "order.manage": {"ops_manager", "boss", "purchaser"},
     "order.ship": {"warehouse", "ops_manager", "production"},
     "ingest.apply": {"boss", "ops_manager", "purchaser", "warehouse", "production", "quality", "hr_finance"},
+    "labor.manage": {"boss", "ops_manager", "hr_finance"},  # 工时与工资：录入、查看
 }
 
 EVIDENCE_READ = {

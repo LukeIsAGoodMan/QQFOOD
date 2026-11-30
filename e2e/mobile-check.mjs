@@ -878,6 +878,44 @@ let exceptionTaskId
   await page.context().close()
 }
 
+// ---------- 24. 工时：老板加工人 → 一天一张表录上下班 → 汇总按加州加班算人工；员工看不到 ----------
+{
+  const page = await login('boss')
+  await page.goto(`${BASE}/labor?tab=workers`); await page.waitForTimeout(1000)
+  for (const [n, r] of [['E2E 阿强', '20'], ['E2E 小李', '18.5']]) {
+    await page.locator('button', { hasText: '加工人' }).tap(); await page.waitForTimeout(400)
+    const dlg = page.locator('div[role=dialog]').last()
+    await dlg.locator('label:has-text("名字") input').fill(n)
+    await dlg.locator('label:has-text("时薪") input').fill(r)
+    if (n === 'E2E 阿强') await checkLayout(page, '加工人')
+    await dlg.locator('button', { hasText: '保存' }).tap(); await page.waitForTimeout(700)
+  }
+  ok('工人列表显示时薪', await page.locator('button', { hasText: 'E2E 阿强' }).locator('text=$20.00/小时').count() === 1)
+  await page.goto(`${BASE}/labor?tab=day`); await page.waitForTimeout(1000)
+  const a = page.locator('[role=group][aria-label="E2E 阿强"]')
+  await a.locator('label:has-text("上班") input').fill('06:00')
+  await a.locator('label:has-text("下班") input').fill('16:30')
+  ok('边填边算工时（扣 30 分钟午饭）', await a.locator('text=10 小时').count() === 1)
+  const b = page.locator('[role=group][aria-label="E2E 小李"]')
+  await b.locator('label:has-text("上班") input').fill('08:00')
+  await b.locator('label:has-text("下班") input').fill('12:00')
+  await b.locator('label:has-text("午饭分钟") input').fill('0')
+  await checkLayout(page, '录工时（一天一张表）')
+  await shot(page, 'lab-01-day')
+  await page.locator('button', { hasText: '保存（2 人）' }).tap(); await page.waitForTimeout(1000)
+  ok('保存后列在「已录」', await page.locator('button', { hasText: 'E2E 阿强' }).locator('text=10 小时').count() === 1)
+  await page.goto(`${BASE}/labor?tab=summary`); await page.waitForTimeout(1200)
+  const row = page.locator('.card', { hasText: 'E2E 阿强' })
+  ok('汇总：10 小时 = 8 正常 + 2 加班 → $220', await row.locator('text=$220.00').count() === 1)
+  await checkLayout(page, '工时汇总')
+  await shot(page, 'lab-02-summary')
+  await page.context().close()
+  const st = await login('staff1')
+  const r = await st.evaluate(async () => (await fetch('/api/labor/workers', { headers: { Authorization: 'Bearer ' + localStorage.getItem('qq_token') } })).status)
+  ok('员工看不到工时和工资（403）', r === 403, String(r))
+  await st.context().close()
+}
+
 await browser.close()
 const failed = results.filter((r) => !r.pass)
 console.log(`\n${results.length - failed.length}/${results.length} 通过；页面脚本错误 ${pageErrors.length} 个；截图在 e2e/screenshots/`)
